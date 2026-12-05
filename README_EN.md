@@ -27,6 +27,16 @@ The entire UI and player are built with **HTML + CSS + JS**, running inside a na
 
 > ⚠️ This project is for learning and technical research only. All video content comes from third-party sources installed by the user. Follow your local laws and regulations, and only access or cache content you are entitled to watch and save. See the [Disclaimer](#disclaimer).
 
+## Sponsorship & Donations
+
+YouMu is an open-source project maintained by a single developer, free forever with no built-in paid features. If it helps you, feel free to buy the author a coffee by scanning the QR codes below. Donations are entirely voluntary, do not unlock or affect any feature, and go toward ongoing development and server maintenance.
+
+<div align="center">
+  <img src="ui/wechat-pay.png" width="180" alt="WeChat Pay" />
+  &nbsp;&nbsp;
+  <img src="ui/alipay-pay.jpg" width="180" alt="Alipay" />
+</div>
+
 ## Screenshots
 
 ### Windows Desktop
