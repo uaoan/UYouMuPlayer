@@ -1,0 +1,339 @@
+package com.umovie.core
+
+import okhttp3.Request
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.io.BufferedInputStream
+import java.io.InputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URI
+import java.net.URLDecoder
+import java.util.Base64
+import java.util.concurrent.Executors
+
+class ProxyServer {
+    private var server: ServerSocket? = null
+    private val pool = Executors.newFixedThreadPool(12) { work -> Thread(work, "media-request").apply { isDaemon = true } }
+    private val ingress = Executors.newFixedThreadPool(8) { work -> Thread(work, "proxy-ingress").apply { isDaemon = true } }
+    private val imagePool = Executors.newFixedThreadPool(6) { work -> Thread(work, "image-request").apply { isDaemon = true } }
+    private val imageClient = Http.client.newBuilder().connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS).callTimeout(12, java.util.concurrent.TimeUnit.SECONDS).build()
+    @Volatile var uiReader: ((String) -> ByteArray?)? = null
+    val uiUrl: String get() = "$base/ui/$token/index.html"
+    private val uiTypes = mapOf("index.html" to "text/html", "app.css" to "text/css", "core.js" to "application/javascript", "pages.js" to "application/javascript", "player.js" to "application/javascript", "cast.js" to "application/javascript", "data-app.js" to "application/javascript", "lan-transfer.js" to "application/javascript", "youmu.svg" to "image/svg+xml", "anime4k.js" to "application/javascript", "vendor/hls.min.js" to "application/javascript")
+    private val mediaClient = Http.client.newBuilder().readTimeout(60, java.util.concurrent.TimeUnit.SECONDS).callTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS).build()
+    private val meter = PlaybackMeter()
+    fun speed(id:String):Long? = meter.rate(id)
+    private val token = java.util.UUID.randomUUID().toString()
+    private data class Playlist(val text: String, val url: String, val referer: String?, val headers: Map<String, String>?, val created: Long)
+    private val playlists = java.util.concurrent.ConcurrentHashMap<String, Playlist>()
+    val accessToken: String get() = token
+    @Volatile var cachedFile: ((String,String)->java.io.File?)? = null
+    fun cacheUrl(id:String,name:String):String = "$base/p/cache/$token/$id/$name"
+
+    fun close() { server?.close(); ingress.shutdownNow(); imagePool.shutdownNow(); pool.shutdownNow(); playlists.clear() }
+    var port: Int = 0
+        private set
+
+    val base: String get() = "http://127.0.0.1:$port"
+
+    fun start() {
+        if (server != null) return
+        val s = ServerSocket(0, 64, InetAddress.getByName("127.0.0.1"))
+        server = s
+        port = s.localPort
+        Thread {
+            while (!s.isClosed) {
+                try {
+                    val socket = s.accept()
+                    ingress.execute {
+                        var handedOff = false
+                        try {
+                            socket.soTimeout = 5000
+                            val input = BufferedInputStream(socket.getInputStream())
+                            val line = readLine(input) ?: return@execute
+                            val target = line.split(" ").getOrNull(1).orEmpty()
+                            // Keep static UI on ingress and route images separately, so posters cannot occupy video workers.
+                            if (target.startsWith("/ui/")) handle(socket, input, line)
+                            else {
+                                val executor = if (target.substringAfter('?').split('&').contains("img=1")) imagePool else pool
+                                executor.execute { try { handle(socket, input, line) } catch (_: Throwable) {} finally { runCatching { socket.close() } } }
+                                handedOff = true
+                            }
+                        } catch (_: Throwable) {} finally { if (!handedOff) runCatching { socket.close() } }
+                    }
+                } catch (_: Throwable) {
+                    break
+                }
+            }
+        }.apply { isDaemon = true; name = "media-proxy" }.start()
+    }
+
+    private fun enc(s: String): String =
+        Base64.getUrlEncoder().withoutPadding().encodeToString(s.toByteArray(Charsets.UTF_8))
+
+    private fun dec(s: String): String =
+        String(Base64.getUrlDecoder().decode(s), Charsets.UTF_8)
+
+    fun urlFor(url: String, referer: String?, headers: Map<String, String>?, playlist: String? = null, hls: Boolean = false, meterId:String? = null): String {
+        val uri = url.toHttpUrlOrNull() ?: error("播放地址无效")
+        require(uri.username.isEmpty() && uri.password.isEmpty()) { "播放地址不可包含用户名密码" }
+        if (playlist != null && playlist.trimStart('\uFEFF', ' ', '\r', '\n').startsWith("#EXTM3U")) {
+            require(playlist.length <= 4 * 1024 * 1024) { "播放列表过大" }
+            val now = System.currentTimeMillis()
+            playlists.entries.removeIf { now - it.value.created > 6 * 60 * 60 * 1000 }
+            if (playlists.size >= 64) playlists.entries.minByOrNull { it.value.created }?.let { playlists.remove(it.key) }
+            val id = java.util.UUID.randomUUID().toString()
+            playlists[id] = Playlist(playlist, uri.toString(), referer, headers, now)
+            return "$base/p/stream.m3u8?t=$token&list=$id" + (meterId?.let { "&meter=$it" } ?: "")
+        }
+        val ext = if (hls || uri.encodedPath.endsWith(".m3u8", true) || uri.encodedPath.endsWith(".hls", true)) "/stream.m3u8" else if (uri.encodedPath.endsWith(".mp4", true)) "/stream.mp4" else ""
+        val sb = StringBuilder("$base/p$ext?t=$token&u=").append(enc(uri.toString()))
+        if (!referer.isNullOrEmpty()) sb.append("&r=").append(enc(referer))
+        if (!headers.isNullOrEmpty()) {
+            val h = org.json.JSONObject(headers as Map<*, *>).toString()
+            sb.append("&h=").append(enc(h))
+        }
+        if(meterId!=null)sb.append("&meter=").append(meterId)
+        return sb.toString()
+    }
+
+    fun prepare(url: String, referer: String?, headers: Map<String, String>, playlist: String?, declaredHls: Boolean, measure:Boolean=false): org.json.JSONObject {
+        var hls = declaredHls || !playlist.isNullOrBlank() || url.substringBefore('?').endsWith(".m3u8", true)
+        var mime = ""
+        if (!hls && !Regex("\\.(mp4|webm|m4v|mp3|aac|ogg|mkv)([?#]|$)", RegexOption.IGNORE_CASE).containsMatchIn(url)) {
+            val builder = Request.Builder().url(url).header("User-Agent", Http.DEFAULT_UA)
+            if (!referer.isNullOrBlank()) builder.header("Referer", referer)
+            headers.forEach { (k, v) -> builder.header(k, v) }
+            val probe = Http.client.newBuilder().callTimeout(12, java.util.concurrent.TimeUnit.SECONDS).build()
+            probe.newCall(builder.build()).execute().use { r ->
+                require(r.isSuccessful) { "媒体服务器 HTTP ${r.code}" }
+                mime = r.header("Content-Type").orEmpty()
+                hls = mime.contains("mpegurl", true) || r.request.url.encodedPath.endsWith(".m3u8", true) || r.peekBody(32).string().removePrefix("\uFEFF").trimStart().startsWith("#EXTM3U")
+                require(hls || !mime.contains("text/html", true)) { "服务器返回网页而非视频，请检查登录或线路" }
+            }
+        }
+        val id=if(measure)meter.open() else null
+        return org.json.JSONObject().put("url", urlFor(url, referer, headers, playlist, hls,id)).put("hls", hls).put("mime", mime).put("meter",id)
+    }
+
+    private fun handle(socket: Socket, input: BufferedInputStream, requestLine: String) {
+        socket.soTimeout = 60000
+        val parts = requestLine.split(" ")
+        if (parts.size < 2) return
+        val method = parts[0]
+        val target = parts[1]
+        val clientHeaders = HashMap<String, String>()
+        while (true) {
+            val line = readLine(input) ?: break
+            if (line.isEmpty()) break
+            val idx = line.indexOf(':')
+            if (idx > 0) clientHeaders[line.substring(0, idx).trim().lowercase()] = line.substring(idx + 1).trim()
+        }
+        val out = socket.getOutputStream()
+        if (target.startsWith("/ui/$token/")) {
+            val name = target.substringAfter("/ui/$token/").substringBefore('?')
+            val type = uiTypes[name]
+            val bytes = if (type != null && method in listOf("GET", "HEAD")) uiReader?.invoke(name) else null
+            if (bytes == null) { out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()); out.flush(); return }
+            out.write("HTTP/1.1 200 OK\r\nContent-Type: $type; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: data:; connect-src 'self' blob:; worker-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'none'\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n".toByteArray())
+            if (method == "GET") out.write(bytes)
+            out.flush(); return
+        }
+        if (!target.startsWith("/p?") && !target.startsWith("/p/")) {
+            out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+            out.flush()
+            return
+        }
+        val params = HashMap<String, String>()
+        for (kv in target.substringAfter('?', "").split("&")) {
+            val idx = kv.indexOf('=')
+            if (idx > 0) params[kv.substring(0, idx)] = URLDecoder.decode(kv.substring(idx + 1), "UTF-8")
+        }
+        fun emptyResponse(status: String) {
+            out.write("HTTP/1.1 $status\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()); out.flush()
+        }
+        if(target.startsWith("/p/cache/")) {
+            val path=target.substringBefore('?').split('/')
+            if(path.size!=6||path[3]!=token||method !in listOf("GET","HEAD")){emptyResponse("403 Forbidden");return}
+            val f=cachedFile?.invoke(path[4],path[5]) ?: run {emptyResponse("404 Not Found");return}
+            if(f.name=="partial.m3u8") {
+                val bytes=f.readBytes();out.write("HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: ${bytes.size}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n".toByteArray());if(method=="GET")out.write(bytes);out.flush();return
+            }
+            val size=f.length();var start=0L;var end=size-1;var partial=false
+            val range=clientHeaders["range"]
+            if(range!=null){
+                val match=Regex("bytes=(\\d*)-(\\d*)").matchEntire(range)
+                if(match==null||size==0L){out.write("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */$size\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray());out.flush();return}
+                val a=match.groupValues[1];val b=match.groupValues[2]
+                if(a.isEmpty()){start=(size-(b.toLongOrNull()?:0)).coerceAtLeast(0)}else{start=a.toLongOrNull()?:size;if(b.isNotEmpty())end=minOf(end,b.toLongOrNull()?:-1)}
+                if(start<0||start>end||start>=size){out.write("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */$size\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray());out.flush();return};partial=true
+            }
+            val len=(end-start+1).coerceAtLeast(0);val type=when(f.extension){"m3u8"->"application/vnd.apple.mpegurl";"ts"->"video/mp2t";"bin"->"application/octet-stream";"jpg"->"image/jpeg";"png"->"image/png";"webp"->"image/webp";"gif"->"image/gif";else->"video/mp4"}
+            val h=StringBuilder(if(partial)"HTTP/1.1 206 Partial Content\r\n" else "HTTP/1.1 200 OK\r\n").append("Content-Type: $type\r\nContent-Length: $len\r\nAccept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-store\r\nConnection: close\r\n")
+            if(partial)h.append("Content-Range: bytes $start-$end/$size\r\n");out.write(h.append("\r\n").toString().toByteArray())
+            if(method=="GET")java.io.RandomAccessFile(f,"r").use{r->r.seek(start);var remaining=len;val b=ByteArray(65536);while(remaining>0){val n=r.read(b,0,minOf(remaining,b.size.toLong()).toInt());if(n<0)break;out.write(b,0,n);remaining-=n}}
+            out.flush();return
+        }
+        if (params["t"] != token) { emptyResponse("403 Forbidden"); return }
+        if (method == "OPTIONS") {
+            out.write("HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, HEAD, OPTIONS\r\nAccess-Control-Allow-Headers: Range, Content-Type\r\nAccess-Control-Allow-Private-Network: true\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()); out.flush(); return
+        }
+        if (method != "GET" && method != "HEAD") { emptyResponse("405 Method Not Allowed"); return }
+        params["list"]?.let { id ->
+            val p = playlists[id] ?: run { emptyResponse("404 Not Found"); return }
+            val extra = p.headers?.let { org.json.JSONObject(it as Map<*, *>) }
+            val bytes = rewritePlaylist(p.text.removePrefix("\uFEFF"), p.url, p.referer, extra,params["meter"]).toByteArray(Charsets.UTF_8)
+            out.write("HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: ${bytes.size}\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".toByteArray())
+            if (method == "GET") out.write(bytes)
+            out.flush(); return
+        }
+        val url = params["u"]?.let { runCatching { dec(it) }.getOrNull() }
+        if (url.isNullOrEmpty() || !url.startsWith("http")) {
+            out.write("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+            out.flush()
+            return
+        }
+        val referer = params["r"]?.let { runCatching { dec(it) }.getOrNull() }
+        val extraHeaders = params["h"]?.let { runCatching { org.json.JSONObject(dec(it)) }.getOrNull() }
+
+        val builder = Request.Builder().url(url)
+        if (params["img"] == "1") builder.header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+        builder.header("User-Agent", Http.DEFAULT_UA)
+        if (!referer.isNullOrEmpty()) builder.header("Referer", referer)
+        extraHeaders?.let { hs -> for (k in hs.keys()) builder.header(k, hs.optString(k)) }
+        clientHeaders["range"]?.let { builder.header("Range", it) }
+        clientHeaders["if-range"]?.let { builder.header("If-Range",it) }
+        if(clientHeaders["accept-encoding"]=="identity")builder.header("Accept-Encoding","identity")
+        if (method == "HEAD") builder.head()
+
+        val client = if (params["img"] == "1") imageClient else mediaClient
+
+        try {
+            client.newCall(builder.build()).execute().use { resp ->
+                val finalUrl = resp.request.url.toString()
+                var contentType = resp.header("Content-Type") ?: guessType(finalUrl)
+                if (params["img"] == "1" && contentType.startsWith("application/octet-stream")) contentType = guessType(finalUrl)
+                val body = resp.body
+                val isPlaylist = params["img"] != "1" && resp.isSuccessful && (contentType.contains("mpegurl", true) ||
+                    contentType.contains("m3u8", true) ||
+                    finalUrl.substringBefore('?').endsWith(".m3u8", true) ||
+                    target.substringBefore('?').endsWith(".m3u8", true) ||
+                    (method == "GET" && resp.peekBody(32).string().removePrefix("\uFEFF").trimStart().startsWith("#EXTM3U")))
+
+                if (isPlaylist && body != null && method == "GET") {
+                    val text = body.string().removePrefix("\uFEFF")
+                    if (!text.trimStart().startsWith("#EXTM3U")) { emptyResponse("502 Bad Gateway"); return }
+                    val rewritten = rewritePlaylist(text, finalUrl, referer, extraHeaders,params["meter"])
+                    val bytes = rewritten.toByteArray(Charsets.UTF_8)
+                    val head = StringBuilder("HTTP/1.1 ${resp.code} OK\r\n")
+                    head.append("Content-Type: application/vnd.apple.mpegurl\r\n")
+                    head.append("Content-Length: ${bytes.size}\r\n")
+                    head.append("Access-Control-Allow-Origin: *\r\n")
+                    head.append("Cache-Control: no-store\r\n")
+                    head.append("Connection: close\r\n\r\n")
+                    out.write(head.toString().toByteArray())
+                    out.write(bytes)
+                    out.flush()
+                    return
+                }
+
+                val head = StringBuilder("HTTP/1.1 ${resp.code} ${reason(resp.code)}\r\n")
+                head.append("Content-Type: $contentType\r\n")
+                val len = body?.contentLength() ?: -1
+                if (len >= 0) head.append("Content-Length: $len\r\n")
+                resp.header("Content-Range")?.let { head.append("Content-Range: $it\r\n") }
+                for(name in listOf("ETag","Last-Modified"))resp.header(name)?.let{head.append("$name: $it\r\n")}
+                if (params["img"] == "1" && resp.isSuccessful && contentType.startsWith("image/")) head.append("Cache-Control: private, max-age=86400\r\n")
+                head.append("Accept-Ranges: bytes\r\n")
+                head.append("Access-Control-Allow-Origin: *\r\n")
+                head.append("Access-Control-Expose-Headers: Content-Range, Content-Length, Accept-Ranges\r\n")
+                head.append("Connection: close\r\n\r\n")
+                out.write(head.toString().toByteArray())
+                if (method != "HEAD" && body != null) {
+                    val stream: InputStream = body.byteStream()
+                    val buf = ByteArray(32768)
+                    while (true) {
+                        val n = stream.read(buf)
+                        if (n < 0) break
+                        meter.add(params["meter"],n)
+                        out.write(buf, 0, n)
+                    }
+                }
+                out.flush()
+            }
+        } catch (_: Throwable) {
+            runCatching {
+                out.write("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                out.flush()
+            }
+        }
+    }
+
+    private fun rewritePlaylist(text: String, baseUrl: String, referer: String?, extra: org.json.JSONObject?, meterId:String?=null): String {
+        val headers = HashMap<String, String>()
+        extra?.let { for (k in it.keys()) headers[k] = it.optString(k) }
+        fun proxify(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return raw
+            val absolute = if (trimmed.startsWith("http")) trimmed
+            else baseUrl.toHttpUrlOrNull()?.resolve(trimmed)?.toString() ?: trimmed
+            if (absolute.startsWith("data:")) return absolute
+            val destination = runCatching { URI(absolute) }.getOrNull() ?: return raw
+            if (destination.scheme !in listOf("http", "https")) return raw
+            val original = URI(baseUrl)
+            // Never propagate account-specific credentials to a different media host.
+            val forwarded = if (destination.host.equals(original.host, true)) headers else headers.filterKeys {
+                !it.equals("Authorization", true) && !it.equals("Cookie", true) && !it.equals("Proxy-Authorization", true)
+            }
+            return urlFor(absolute, referer, forwarded,meterId=meterId)
+        }
+        val uriPattern = Regex("URI=\"([^\"]+)\"")
+        return text.lineSequence().joinToString("\n") { line ->
+            val t = line.trim()
+            when {
+                t.startsWith("#") -> uriPattern.replace(line) { m -> "URI=\"${proxify(m.groupValues[1])}\"" }
+                t.isEmpty() -> line
+                else -> proxify(t)
+            }
+        }
+    }
+
+    private fun guessType(url: String): String {
+        val p = url.substringBefore('?').lowercase()
+        return when {
+            p.endsWith(".m3u8") -> "application/vnd.apple.mpegurl"
+            p.endsWith(".mp4") -> "video/mp4"
+            p.endsWith(".ts") -> "video/mp2t"
+            p.endsWith(".m4s") -> "video/mp4"
+            p.endsWith(".jpg") || p.endsWith(".jpeg") -> "image/jpeg"
+            p.endsWith(".png") -> "image/png"
+            p.endsWith(".webp") -> "image/webp"
+            p.endsWith(".gif") -> "image/gif"
+            p.endsWith(".key") -> "application/octet-stream"
+            else -> "application/octet-stream"
+        }
+    }
+
+    private fun reason(code: Int): String = when (code) {
+        200 -> "OK"; 206 -> "Partial Content"; 301 -> "Moved Permanently"; 302 -> "Found"
+        304 -> "Not Modified"; 400 -> "Bad Request"; 403 -> "Forbidden"; 404 -> "Not Found"
+        416 -> "Range Not Satisfiable"; 500 -> "Internal Server Error"; else -> "Status"
+    }
+
+    private fun readLine(input: InputStream): String? {
+        val sb = StringBuilder()
+        var prev = -1
+        while (true) {
+            val b = input.read()
+            if (b < 0) return if (sb.isEmpty()) null else sb.toString()
+            if (b == '\n'.code) {
+                if (prev == '\r'.code) sb.setLength(sb.length - 1)
+                return sb.toString()
+            }
+            if (sb.length >= 65536) throw IllegalArgumentException("请求头过长")
+            sb.append(b.toChar())
+            prev = b
+        }
+    }
+}

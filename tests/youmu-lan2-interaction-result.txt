@@ -1,0 +1,4 @@
+PASS 390x844: compact peer=47.84375px group=52px episode=38px; custom 50%/2 MB/s; pause/resume/stop and bulk actions (mock bridge)
+PASS 390x844: renamed download entry/icon, both sponsor links, LAN export/import pairing, replace mode, all/group/episode selection, copy/move/receive and stop (mock bridge)
+PASS 1280x820: compact peer=46.5919189453125px group=49.920013427734375px episode=38px; custom 50%/2 MB/s; pause/resume/stop and bulk actions (mock bridge)
+PASS 1280x820: renamed download entry/icon, both sponsor links, LAN export/import pairing, replace mode, all/group/episode selection, copy/move/receive and stop (mock bridge)

@@ -1,0 +1,46 @@
+package com.umovie.app
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import com.umovie.core.Core
+import java.io.File
+
+object AppCore {
+    @Volatile private var value: Core? = null
+    @Synchronized fun get(context:Context):Core {
+        value?.let{return it}
+        val app=context.applicationContext
+        return Core(File(app.filesDir,"data"),"android").also { c ->
+            c.proxy.uiReader={ name -> runCatching{app.assets.open(name).use{it.readBytes()}}.getOrNull() };value=c
+        }
+    }
+}
+
+/** A user-initiated data-sync foreground service, never a hidden forever-running process. */
+class CacheService:Service(){
+    private val handler=Handler(Looper.getMainLooper())
+    private lateinit var core:Core
+    private val tick=object:Runnable{
+        override fun run(){if(core.downloads.hasActive())handler.postDelayed(this,1500)else{stopForeground(STOP_FOREGROUND_REMOVE);stopSelf()}}
+    }
+    override fun onCreate(){super.onCreate();core=AppCore.get(this)
+        val nm=getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel("umovie-cache","视频缓存",NotificationManager.IMPORTANCE_LOW))
+    }
+    override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
+        val open=PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val notification=Notification.Builder(this,"umovie-cache").setContentTitle("优幕 视频缓存").setContentText("正在后台下载已加入的剧集").setSmallIcon(android.R.drawable.stat_sys_download).setContentIntent(open).setOngoing(true).build()
+        startForeground(105,notification);handler.removeCallbacks(tick);handler.post(tick);return START_NOT_STICKY
+    }
+    override fun onTimeout(startId:Int,fgsType:Int){core.downloads.pauseActive();stopForeground(STOP_FOREGROUND_REMOVE);stopSelf()}
+    override fun onDestroy(){handler.removeCallbacks(tick);super.onDestroy()}
+    override fun onBind(intent:Intent?):IBinder?=null
+}

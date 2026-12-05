@@ -1,0 +1,2 @@
+PASS deleted worker no longer blocks re-add; old ID cleanup leaves new ID untouched
+PASS restart drops tombstones, resumes interrupted jobs, preserves pause/completed

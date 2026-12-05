@@ -1,0 +1,2 @@
+PASS 390x844: 7 fresh index requests; reopening, manual refresh, explicit reinstall/downgrade, version mismatch preserves old module, inline ID error, network error/retry, obsolete response ignored
+PASS 1280x820: 7 fresh index requests; reopening, manual refresh, explicit reinstall/downgrade, version mismatch preserves old module, inline ID error, network error/retry, obsolete response ignored

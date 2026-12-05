@@ -1,0 +1,42 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+plugins {
+    kotlin("jvm")
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
+    }
+}
+
+dependencies {
+    api("com.squareup.okhttp3:okhttp:4.12.0")
+    api("org.mozilla:rhino:1.8.0")
+    api("org.jsoup:jsoup:1.18.3")
+    compileOnly("io.github.dokar3:quickjs-kt-jvm:1.0.0-alpha13")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
+    compileOnly("org.json:json:20240303")
+}
+// Native LAN integration test; test-only JSON dependency, no extra app runtime dependency.
+dependencies { testImplementation("org.json:json:20240303") }
+tasks.register<JavaExec>("lanTransferIntegration") {
+    group = "verification"
+    description = "Headless LAN copy/move, pairing and viewing-data integration test"
+    dependsOn("testClasses")
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("com.umovie.core.LanTransferIntegrationKt")
+}
+
+tasks.register<JavaExec>("repositoryRefreshIntegration") {
+    group = "verification"
+    description = "Real local HTTP repository refresh and install integration test"
+    dependsOn("testClasses")
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("com.umovie.core.RepositoryRefreshIntegrationKt")
+}

@@ -1,0 +1,1 @@
+PASS Shared LAN/Store/DownloadCenter Kotlin type check using dependency signature stubs (not full Gradle build).

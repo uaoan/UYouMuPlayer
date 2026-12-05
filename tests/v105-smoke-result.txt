@@ -1,0 +1,8 @@
+PASS 390x844: home, image, source picker scroll, settings and return
+PASS 390x844: category sheet and 40-source search with mocked responses
+PASS 390x844: late first resolver ignored; player -> detail
+PASS 390x844: cache group, episode and progress UI (mock only)
+PASS 1280x820: home, image, source picker scroll, settings and return
+PASS 1280x820: category sheet and 40-source search with mocked responses
+PASS 1280x820: late first resolver ignored; player -> detail
+PASS 1280x820: cache group, episode and progress UI (mock only)

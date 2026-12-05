@@ -1,0 +1,4 @@
+PASS 390x844 android: inlined UI/CSP, delayed bridge, four tabs, ready signal, zero-size recovery
+PASS 360x640 android: inlined UI/CSP, delayed bridge, four tabs, ready signal, zero-size recovery
+PASS 1280x820 edge: inlined UI/CSP, delayed bridge, four tabs, ready signal, zero-size recovery
+PASS rejected app.info: visible error and retry, settings still usable

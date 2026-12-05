@@ -1,0 +1,1 @@
+PASS: direct/mixed/hash references, digest mismatch, exact/lagging version, distinct ID diagnostics, downgrade refusal, absent metadata and numeric version comparison

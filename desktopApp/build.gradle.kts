@@ -1,0 +1,73 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+
+plugins {
+    kotlin("jvm")
+    kotlin("plugin.compose")
+    id("org.jetbrains.compose")
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
+    }
+}
+
+sourceSets {
+    main {
+        resources.srcDir(rootProject.file("ui"))
+    }
+}
+
+dependencies {
+    implementation(project(":shared"))
+    implementation("io.github.dokar3:quickjs-kt-jvm:1.0.0-alpha13")
+    implementation(compose.desktop.currentOs)
+    implementation("org.json:json:20240303")
+    implementation("org.eclipse.platform:org.eclipse.swt.win32.win32.x86_64:3.128.0") {
+        exclude(group = "org.eclipse.platform", module = "org.eclipse.swt")
+    }
+}
+
+compose.desktop {
+    application {
+        mainClass = "com.umovie.desktop.MainKt"
+        nativeDistributions {
+            targetFormats(TargetFormat.Exe)
+            packageName = "优幕"
+            packageVersion = "1.0.0"
+            description = "优幕 - 影视播放器"
+            vendor = "优幕"
+            modules("java.datatransfer", "java.desktop", "java.instrument", "java.logging", "java.net.http", "java.prefs", "java.xml", "jdk.crypto.ec", "jdk.unsupported")
+            windows {
+                iconFile.set(project.file("src/main/resources/youmu.ico"))
+                console = false
+                dirChooser = true
+                perUserInstall = true
+                shortcut = true
+                menu = true
+                menuGroup = "优幕"
+            }
+        }
+    }
+}
+
+tasks.register<JavaExec>("moduleTest") {
+    group = "verification"
+    description = "Headless runtime self-test for the module engine"
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("com.umovie.desktop.ModuleTestKt")
+}
+
+// Explicit network diagnostic; do not invoke at startup or during normal installation.
+tasks.register<JavaExec>("sourceAudit") {
+    group = "verification"
+    description = "Check categories and first catalog page of locally enabled modules"
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("com.umovie.desktop.SourceAuditKt")
+}

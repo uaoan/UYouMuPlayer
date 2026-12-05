@@ -1,0 +1,80 @@
+"""Linux Chromium test of shared HTML UI with mocked Kotlin bridge and local test media.
+Not a test of Android WebView, Windows SWT/WebView2, external sites, or Kotlin proxy.
+Requires Python playwright, Chromium and ffmpeg installed locally; no external internet.
+"""
+from pathlib import Path
+import base64, json, shutil, subprocess, tempfile
+from playwright.sync_api import sync_playwright
+
+ROOT=Path(__file__).resolve().parents[1]
+with tempfile.TemporaryDirectory() as temp:
+    work=Path(temp)
+    shutil.copytree(ROOT/'ui', work/'ui')
+    # Original generated fixture, no third party video.
+    (work/'media').mkdir()
+    subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-y','-f','lavfi','-i','testsrc2=size=320x180:rate=24','-t','6','-c:v','libx264','-threads','1','-pix_fmt','yuv420p','-g','48','-f','hls','-hls_time','2','-hls_list_size','0',str(work/'media'/'test.m3u8')],check=True)
+    subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-y','-i',str(work/'media'/'test.m3u8'),'-c','copy',str(work/'media'/'test.mp4')],check=True)
+    # In-memory fixture: no external URLs or actual network requests.
+    base='https://umovie.test'
+    img='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jgS0AAAAASUVORK5CYII='
+    media={p.name:base64.b64encode(p.read_bytes()).decode() for p in (work/'media').iterdir()}
+    bridge=r'''(() => {
+      const sources=Array.from({length:40},(_,i)=>({id:'s'+i,name:'Source '+i,enabled:true,capabilities:i===29?['cover']:[]}));
+      const drama={id:'s29:1',sourceId:'1',title:'Local fixture',cover:IMAGE_FIXTURE};
+      const chapters=[{id:'s29:1:1',title:'01',currentEpisode:1}];
+      window.fixture={drama,chapters,copied:'',format:'hls',calls:[],favorite:false,detailDelay:5};
+      window.__bridge={post(m,p,id){p=JSON.parse(p);fixture.calls.push([m,p]);let d=true;
+        switch(m){case 'app.info':d={platform:window.innerWidth>800?'windows':'android',proxyBase:'https://umovie.test',proxyToken:'fixture'};break;
+        case 'settings.all':d={currentSource:'s29',danmakuOn:false,autoNext:false};break;
+        case 'modules.list':d=sources;break;case 'modules.checkUpdates':d=[];break;
+        case 'source.categories':d=[{id:'all',name:'All'}];break;
+        case 'source.catalog':case 'source.search':d={items:[drama],hasMore:false};break;
+        case 'searchHistory.list':d=['fixture'];break;
+        case 'downloads.list':d=[{id:'cache1',source:'s29',drama,chapter:chapters[0],status:'paused',progress:45,bytes:4096,total:9000,speed:0}];break;
+        case 'source.detail':d={drama,chapters};break;case 'fav.contains':d=fixture.favorite;break;case 'fav.add':fixture.favorite=true;break;case 'fav.remove':fixture.favorite=false;break;case 'downloads.add':d={added:1};break;
+        case 'source.cover':d=IMAGE_FIXTURE;break;
+        case 'danmaku.fetch':d=fixture.format==='hls'?[{t:1,text:'fixture comment',mode:1,color:16777215}]:[];break;
+        case 'source.resolve':d={url:'https://umovie.test/media/test.'+(fixture.format==='hls'?'m3u8':'mp4'),credentials:{referer:'https://example.invalid/',userAgent:'fixture',cookie:'fixture=ok'}};break;
+        case 'proxy.prepare':d={url:fixture.media[fixture.format],hls:fixture.format==='hls'};break;
+        case 'progress.get':d=null;break;case 'progress.all':d={};break;case 'history.list':case 'fav.list':d=[];break;case 'device.copy':fixture.copied=p.text;break;
+        }setTimeout(()=>window.__resolve(id,JSON.stringify({ok:true,data:d})),m==='source.detail'?fixture.detailDelay:(m==='source.resolve'&&p.chapter.id==='fixture-slow'?600:5));
+      }};
+    })();'''
+    import re
+    html=(work/'ui'/'index.html').read_text()
+    html=re.sub(r'<link rel="stylesheet" href="app.css">',lambda _: '<style>'+ (work/'ui'/'app.css').read_text()+'</style>',html)
+    html=re.sub(r'<script src="([^"]+)"></script>',lambda m:'<script>'+ (work/'ui'/m[1]).read_text().replace('</script','<\\/script')+'</script>',html)
+    html=html.replace('<script>\n(function waitBridge','<script>'+bridge.replace('IMAGE_FIXTURE',json.dumps(img))+'</script><script>\n(function waitBridge')
+    with sync_playwright() as pw:
+        browser=pw.chromium.launch(executable_path=shutil.which('chromium'),args=['--no-sandbox','--autoplay-policy=no-user-gesture-required','--enable-unsafe-swiftshader','--use-angle=swiftshader'])
+        for width,height in [(390,844),(1280,820)]:
+            page=browser.new_page(viewport={'width':width,'height':height}); page.set_content(html); page.wait_for_selector('.card-title')
+            page.wait_for_function('document.querySelector(".card-cover img").naturalWidth>0')
+            page.wait_for_function('fixture.calls.some(c=>c[0]==="source.cover")')
+            assert page.evaluate('normalizeImage("//example.invalid/a.png")')=='https://example.invalid/a.png'
+            assert 'img=1' in page.evaluate('px("https://example.invalid/a.png")')
+            page.locator('#src-chip').click(); page.wait_for_selector('.sheet.open'); page.wait_for_timeout(250)
+            assert page.locator('.sheet-body').evaluate('(e)=>e.scrollTop')>0
+            assert page.locator('.source-selected').is_visible()
+            page.locator('.sheet [data-a=close]').click(); page.wait_for_timeout(300)
+            page.locator('[data-nav=settings]:visible').click(); page.wait_for_selector('text=视频源'); assert page.locator('#page').inner_text().strip()
+            page.locator('[data-nav=home]:visible').click(); page.wait_for_selector('.card-title')
+            print(f'PASS {width}x{height}: home, image, source picker scroll, settings and return',flush=True)
+            page.evaluate(r'''data=>{const obj=(name,type)=>URL.createObjectURL(new Blob([Uint8Array.from(atob(data[name]),c=>c.charCodeAt(0))],{type}));let list=atob(data['test.m3u8']);for(const n in data)if(n.endsWith('.ts'))list=list.replaceAll(n,obj(n,'video/mp2t'));fixture.media={hls:URL.createObjectURL(new Blob([list],{type:'application/vnd.apple.mpegurl'})),mp4:obj('test.mp4','video/mp4')};}''',media)
+            page.locator('#all-cats').click(); page.get_by_text('全部分类',exact=True).last.wait_for();page.locator('.all-categories .chip').first.click();page.wait_for_timeout(350)
+            page.locator('#btn-search').click();page.locator('#q').fill('fixture');assert page.locator('#search-source').inner_text()=='全部已启用视频源';page.locator('#go').click()
+            page.wait_for_function('document.querySelectorAll(".search-group .card").length===40',timeout=10000)
+            page.evaluate('Router.back()');page.wait_for_selector('#all-cats');print(f'PASS {width}x{height}: category sheet and 40-source search with mocked responses',flush=True)
+            page.evaluate('fixture.format="mp4";Player.open({source:"s29",drama:fixture.drama,chapters:[{id:"fixture-slow",title:"01",currentEpisode:1},{id:"fixture-fast",title:"02",currentEpisode:2}],index:0})')
+            page.locator('#ep-embed .ep-btn').nth(1).click();page.wait_for_function('Player.st.chapter.id==="fixture-fast"&&pv.currentTime>0.25')
+            page.wait_for_timeout(800);assert page.evaluate('Player.st.chapter.id==="fixture-fast"&&Player.st.index===1&&Player.st.mediaReady')
+            page.evaluate('document.querySelector("#p-fav").click()');page.wait_for_function('fixture.favorite && document.querySelector("#p-fav").classList.contains("favorited")');page.evaluate('document.querySelector("#p-fav").click()');page.wait_for_function('!fixture.favorite && !document.querySelector("#p-fav").classList.contains("favorited")');
+            page.evaluate('document.querySelector("#p-cache").click()');page.locator('.cache-choice input:checked').wait_for();assert page.locator('.cache-choice input:checked').get_attribute('data-index')=='1';page.locator('.sheet #submit').click();page.wait_for_function('fixture.calls.some(c=>c[0]==="downloads.add"&&c[1].chapters[0].currentEpisode===2)');page.wait_for_timeout(400)
+            page.evaluate('document.querySelector("#p-title").click()');page.locator('.player-detail-sheet .row-cover').wait_for();page.locator('.sheet [data-a=close]').click();page.wait_for_timeout(350)
+            page.evaluate('document.querySelector("#p-more").click()');page.locator('.category-filter').wait_for();page.locator('.category-filter').get_by_text('解码',exact=True).click();assert page.get_by_text('解码方式',exact=True).is_visible();page.locator('.category-filter').get_by_text('音效',exact=True).click();assert page.get_by_text('音效预设',exact=True).is_visible();page.locator('.category-filter').get_by_text('操作',exact=True).click();page.get_by_text('查看影视详情',exact=True).click();page.wait_for_selector('#eps .ep-btn');print(f'PASS {width}x{height}: late resolver, favorite, cache episode, title detail, categorized menu',flush=True)
+            page.wait_for_timeout(350);page.evaluate('Router.reset("settings")');page.locator('#page').get_by_text('播放设置',exact=True).click();page.locator('.category-filter').get_by_text('音效',exact=True).click();assert page.get_by_text('音效预设',exact=True).is_visible();page.evaluate('Router.back()');page.get_by_text('进入视频缓存中心',exact=True).click();page.locator('.cache-group .row-cover').wait_for();assert ' / ' in page.locator('.cache-group .row-sub').inner_text();page.get_by_text('Local fixture',exact=True).click();page.get_by_text('已暂停',exact=False).wait_for();assert page.locator('.cache-row progress').get_attribute('value')=='45';print(f'PASS {width}x{height}: cache group, episode and progress UI (mock only)',flush=True)
+            page.evaluate('fixture.detailDelay=1200;Router.reset("history");resumePlay({source:"s29",sourceId:"1",dramaId:"s29:1",title:"Local fixture",chapterId:"s29:1:1"})');page.locator('.history-loading').wait_for(timeout=700);page.wait_for_selector('#pv',timeout=5000);assert page.evaluate('Player.active');assert page.evaluate('el(coverImg("","","很长的影视名称")).textContent')=='很';print(f'PASS {width}x{height}: immediate history navigation and one-character cover fallback',flush=True)
+            page.evaluate('(()=>{const l=document.createElement("div");l.id="drag-fixture";l.style.cssText="position:fixed;top:100px;left:20px;z-index:10000;background:white;width:150px";document.body.appendChild(l);window.dragResult=null;["a","b","c"].forEach(id=>{const r=document.createElement("div");r.style.cssText="height:40px;color:black";r.textContent=id;l.appendChild(r);bindLongReorder(r,id,l,(a,b)=>dragResult=[a,b]);});})()')
+            a=page.locator('#drag-fixture [data-sort-id=a]').bounding_box();b=page.locator('#drag-fixture [data-sort-id=c]').bounding_box();page.mouse.move(a['x']+10,a['y']+15);page.mouse.down();page.wait_for_timeout(500);page.mouse.move(b['x']+10,b['y']+15,steps=5);page.mouse.up();assert page.evaluate('dragResult')==['a','c'];print(f'PASS {width}x{height}: long press drag (mouse)',flush=True)
+            page.close()
+        browser.close()

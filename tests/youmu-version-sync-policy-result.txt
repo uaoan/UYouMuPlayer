@@ -1,0 +1,1 @@
+PASS: direct/mixed/hash references, digest mismatch, exact index version, ID mismatch, explicit downgrade, mismatch still refused during reinstall, R2 cache busting and signed URL preservation

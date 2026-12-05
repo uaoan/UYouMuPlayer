@@ -1,0 +1,4 @@
+PASS sender pause / heartbeat / resume: 3145747 bytes verified
+PASS receiver pause / heartbeat / resume: 3145747 bytes verified
+PASS cancel during pause closes socket and cannot complete transfer
+PASS direct URL, legacy SHA-256, mixed references, missing digest and malformed reference rejection

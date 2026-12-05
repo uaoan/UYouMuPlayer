@@ -1,0 +1,5 @@
+PASS dual shortcut capture including mouse middle button
+PASS bulk source deletion dispatch (mock bridge)
+PASS custom range pointer and value feedback
+PASS shared cover transition navigation
+PASS completed collection deletion confirmation

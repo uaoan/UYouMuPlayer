@@ -1,0 +1,1 @@
+PASS ModuleStore Kotlin signature typecheck (stubs only)

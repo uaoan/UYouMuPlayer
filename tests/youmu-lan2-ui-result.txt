@@ -1,0 +1,2 @@
+PASS 390x844: renamed download entry/icon, both sponsor links, LAN export/import pairing, replace mode, all/group/episode selection, copy/move/receive and stop (mock bridge)
+PASS 1280x820: renamed download entry/icon, both sponsor links, LAN export/import pairing, replace mode, all/group/episode selection, copy/move/receive and stop (mock bridge)

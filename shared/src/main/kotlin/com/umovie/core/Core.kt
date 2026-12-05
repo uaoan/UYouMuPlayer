@@ -1,0 +1,261 @@
+package com.umovie.core
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.Base64
+
+class Core(dataDir: File, val platformName: String) {
+    val store = Store(dataDir)
+    val remoteApp = RemoteAppConfig(store, platformName)
+    val modules = ModuleStore(store)
+    val runtime = ModuleRuntime(store, modules)
+    val proxy = ProxyServer()
+    val danmaku = Danmaku(runtime, modules, store)
+    val downloads: DownloadCenter
+    private val lan: LanTransfer
+    private val dlna= DlnaController(proxy)
+
+    init {
+        proxy.start()
+        downloads = DownloadCenter(store,runtime,proxy)
+        lan = LanTransfer(store,downloads,platformName)
+    }
+    fun stopLan(){lan.close()}
+    fun close(){lan.close();dlna.close();downloads.close();proxy.close()}
+
+    fun dispatch(method: String, paramsJson: String): String {
+        return try {
+            val p = if (paramsJson.isBlank()) JSONObject() else JSONObject(paramsJson)
+            val data = handle(method, p)
+            JSONObject().put("ok", true).put("data", data ?: JSONObject.NULL).toString()
+        } catch (e: ModuleLoginRequired) {
+            JSONObject().put("ok", false).put("error", e.message ?: "需要登录").put("loginRequired", true).toString()
+        } catch (e: Throwable) {
+            JSONObject().put("ok", false).put("error", e.message ?: e.javaClass.simpleName).toString()
+        }
+    }
+
+    private fun handle(method: String, p: JSONObject): Any? {
+        when (method) {
+            "app.info" -> {
+                val o = JSONObject()
+                o.put("platform", platformName)
+                o.put("version", AppTransfer.VERSION)
+                o.put("name", "优幕")
+                o.put("proxyBase", proxy.base)
+                o.put("proxyToken", proxy.accessToken)
+                o.put("dataDir", store.dir.absolutePath)
+                return o
+            }
+
+            "lan.start" -> return lan.start()
+            "lan.status" -> return lan.status()
+            "lan.discover" -> return lan.discover(p.optString("ip"))
+            "lan.send" -> return lan.send(p)
+            "lan.confirm" -> return lan.confirm(p)
+            "lan.action" -> return lan.action(p)
+            "lan.cancel" -> {lan.cancel();return true}
+            "lan.stop" -> {lan.close();return true}
+            "data.export" -> return store.exportViewingData()
+            "data.backup" -> return store.backupViewingData()
+            "data.backups" -> return store.listViewingBackups()
+            "data.readBackup" -> return store.readViewingBackup(p.getString("name"))
+            "data.import" -> return store.importViewingData(p.getString("text"),p.optBoolean("replace"))
+            "data.fetch" -> return AppTransfer.fetch(p.getString("url"))
+            "data.upload" -> return AppTransfer.upload(p.getString("url"),store.exportViewingData().toString(2))
+            "app.remoteConfig" -> return remoteApp.check()
+            "settings.all" -> return store.settings()
+            "settings.get" -> return store.settings().opt(p.optString("key"))
+            "cast.discover" -> return dlna.discover()
+            "cast.load" -> {
+                if(p.optString("cacheId").isNotBlank()) {
+                    val cached=downloads.play(p.getString("cacheId"))
+                    p.put("localProxyUrl",cached.getString("url")).put("hls",cached.getBoolean("hls"))
+                } else if(p.optBoolean("relay")) {
+                    val media=p.optJSONObject("media")?:error("缺少投屏媒体信息")
+                    require(!media.has("cencKey")&&!media.has("hlsKey")){"电视不支持该媒体保护协议"}
+                    val headers=HashMap<String,String>()
+                    media.optJSONObject("headers")?.let{h->for(k in h.keys())headers[k]=h.optString(k)}
+                    val prepared=proxy.prepare(media.getString("url"),media.optString("referer"),headers,media.optString("playlist").takeIf{it.isNotBlank()},media.optBoolean("hls"))
+                    p.put("localProxyUrl",prepared.getString("url")).put("hls",prepared.getBoolean("hls"))
+                }else p.remove("localProxyUrl")
+                return dlna.load(p)
+            }
+            "cast.status" -> return dlna.status()
+            "cast.command" -> return dlna.command(p)
+            "downloads.list" -> return downloads.list()
+            "downloads.path" -> return downloads.path()
+            "downloads.add" -> return downloads.add(p)
+            "downloads.action" -> return downloads.action(p)
+            "downloads.play" -> return downloads.play(p.getString("id"))
+            "settings.set" -> {
+                store.setSetting(p.optString("key"), p.opt("value"))
+                if(p.optString("key")=="downloadThreads")downloads.pump()
+                return true
+            }
+
+            "index.list" -> return modules.indexWithState(true)
+            "modules.list" -> return modules.installed()
+            "modules.installUrl" -> return modules.installUrl(p.optString("url"))
+            "modules.installZip" -> {
+                val bytes = Base64.getDecoder().decode(p.optString("base64"))
+                return modules.installZip(bytes)
+            }
+            "modules.installText" -> return modules.installText(p.optString("text"))
+            "modules.installFiles" -> return modules.installFiles(p.optString("manifest"), p.optString("main"))
+            "modules.enable" -> { modules.setEnabled(p.optString("id"), p.optBoolean("enabled", true)); return true }
+            "modules.uninstall" -> { modules.uninstall(p.optString("id")); return true }
+            "modules.reorder" -> { modules.reorder(p.optJSONArray("ids") ?: JSONArray()); return true }
+            "modules.readFiles" -> {
+                val id = p.optString("id")
+                val manifest = modules.manifest(id) ?: error("模块未安装")
+                return JSONObject().put("manifest", manifest.toString(2)).put("main", modules.mainJs(id))
+            }
+            "modules.replaceFiles" -> {
+                val id = p.optString("id")
+                require(modules.manifest(id) != null) { "模块未安装" }
+                val manifest = JSONObject(p.optString("manifest"))
+                require(manifest.optString("id") == id) { "编辑时不能修改模块 ID" }
+                return modules.install(manifest, p.optString("main"))
+            }
+            "modules.edit" -> { modules.edit(p.optString("id"), p.optString("name")); return true }
+            "modules.update" -> return modules.update(p.optString("id"))
+            "modules.installIndex" -> return modules.update(p.optString("id"), false, false, p.optString("version"))
+            "modules.reinstallIndex" -> return modules.update(p.optString("id"), true, true, p.optString("version"))
+            "modules.checkUpdates" -> {
+                if (modules.installed().length() == 0) return JSONArray()
+                if (p.optBoolean("force", false)) modules.index(true)
+                return modules.updates()
+            }
+
+            "source.categories" -> {
+                val source = p.optString("source")
+                return runtime.callResult(source, "categories", JSONArray().put(p.optBoolean("force", false)))
+            }
+            "source.catalog" -> {
+                val source = p.optString("source")
+                return runtime.callResult(
+                    source, "catalogPage",
+                    JSONArray().put(p.optInt("page", 1)).put(p.optString("category")).let { args -> val filters=p.optJSONObject("filters");if(filters!=null&&filters.length()>0)args.put(filters) else args },
+                    (p.optJSONArray("knownIds") ?: JSONArray()).let { ids -> (0 until minOf(ids.length(), 10000)).map { ids.optString(it) }.toSet() }
+                )
+            }
+            "source.search" -> {
+                val source = p.optString("source")
+                val q = p.optString("query")
+                if (q.isNotBlank()) store.addSearchHistory(q)
+                return runtime.callResult(source, "search", JSONArray().put(p.optInt("page", 1)).put(q))
+            }
+            "source.detail" -> {
+                val source = p.optString("source")
+                return runtime.callResult(source, "detail", JSONArray().put(p.optString("sourceId")))
+            }
+            "source.resolve" -> {
+                val source = p.optString("source")
+                val task = JSONObject()
+                task.put("dramaId", p.optString("dramaId"))
+                task.put("chapter", p.optJSONObject("chapter") ?: JSONObject())
+                task.put("source", source)
+                task.put("dramaTitle", p.optString("dramaTitle"))
+                task.put("index", p.optJSONObject("chapter")?.optInt("currentEpisode", p.optInt("index", 1)) ?: p.optInt("index", 1))
+                task.put("downloadQuality", 0)
+                return runtime.callResult(source, "resolveMedia", JSONArray().put(task))
+            }
+            "source.cover" -> {
+                val source = p.optString("source")
+                val drama = p.optJSONObject("drama") ?: JSONObject()
+                val mf = modules.manifest(source) ?: return JSONObject.NULL
+                val caps = mf.optJSONArray("capabilities") ?: JSONArray()
+                if ((0 until caps.length()).none { caps.optString(it) == "cover" }) return JSONObject.NULL
+                val sourceId = p.optString("sourceId").ifBlank { drama.optString("sourceId").ifBlank { drama.optString("id").substringAfter(':') } }
+                return runtime.callResult(source, "coverAddress", JSONArray().put(drama).put(sourceId))
+            }
+            "source.hasCapability" -> {
+                val mf = modules.manifest(p.optString("source")) ?: return false
+                val caps = mf.optJSONArray("capabilities") ?: return false
+                for (i in 0 until caps.length()) if (caps.optString(i) == p.optString("capability")) return true
+                return false
+            }
+            "source.account" -> {
+                val source = p.optString("source")
+                val command = p.optString("command", "")
+                val input = p.optJSONObject("input") ?: JSONObject()
+                try {
+                    return runtime.callResult(source, "account", JSONArray().put(command).put(input))
+                } catch (e: ModuleLoginRequired) {
+                    throw e
+                } catch (e: RuntimeException) {
+                    if (e.message?.contains("未导出") == true) return JSONObject().put("supported", false)
+                    throw e
+                }
+            }
+
+            "history.list" -> return store.list("history.json", p.optString("query"))
+            "history.upsert" -> {
+                val item = p.optJSONObject("item") ?: JSONObject()
+                item.put("updatedAt", System.currentTimeMillis())
+                store.upsert("history.json", item, "dramaId", true)
+                return true
+            }
+            "history.remove" -> { store.remove("history.json", p.optJSONArray("ids") ?: JSONArray(), "dramaId"); return true }
+            "history.clear" -> { store.clear("history.json"); return true }
+            "history.reorder" -> { store.reorder("history.json", p.optJSONArray("ids") ?: JSONArray(), "dramaId"); return true }
+
+            "fav.list" -> return store.list("favorites.json", p.optString("query"))
+            "fav.add" -> {
+                val item = p.optJSONObject("item") ?: JSONObject()
+                item.put("addedAt", System.currentTimeMillis())
+                store.upsert("favorites.json", item, "dramaId", true)
+                return true
+            }
+            "fav.remove" -> { store.remove("favorites.json", p.optJSONArray("ids") ?: JSONArray(), "dramaId"); return true }
+            "fav.clear" -> { store.clear("favorites.json"); return true }
+            "fav.reorder" -> { store.reorder("favorites.json", p.optJSONArray("ids") ?: JSONArray(), "dramaId"); return true }
+            "fav.contains" -> return store.contains("favorites.json", p.optString("dramaId"), "dramaId")
+
+            "progress.get" -> return store.progressGet(p.optString("key"))
+            "progress.set" -> {
+                store.progressSet(p.optString("key"), p.optJSONObject("value") ?: JSONObject())
+                return true
+            }
+            "progress.all" -> return store.progressAll()
+
+            "searchHistory.list" -> return store.searchHistory()
+            "searchHistory.add" -> { store.addSearchHistory(p.optString("query")); return true }
+            "searchHistory.clear" -> { store.clearSearchHistory(); return true }
+
+            "danmaku.fetch" -> return danmaku.fetch(p)
+
+            "proxy.speed" -> return proxy.speed(p.optString("meter"))
+            "proxy.prepare" -> {
+                val headers = HashMap<String, String>()
+                p.optJSONObject("headers")?.let { hs -> for (k in hs.keys()) headers[k] = hs.optString(k) }
+                return proxy.prepare(p.optString("url"), p.optString("referer"), headers,
+                    p.optString("playlist").takeIf { it.isNotBlank() }, p.optBoolean("hls", false),p.optBoolean("measure"))
+            }
+            "proxy.url" -> {
+                val headers = HashMap<String, String>()
+                p.optJSONObject("headers")?.let { hs -> for (k in hs.keys()) headers[k] = hs.optString(k) }
+                return proxy.urlFor(p.optString("url"), p.optString("referer"), headers,
+                    p.optString("playlist").takeIf { it.isNotBlank() }, p.optBoolean("hls", false))
+            }
+
+            "net.request" -> {
+                val headers = HashMap<String, String>()
+                p.optJSONObject("headers")?.let { hs -> for (k in hs.keys()) headers[k] = hs.optString(k) }
+                val body = p.optString("body").takeIf { it.isNotEmpty() }?.toByteArray(Charsets.UTF_8)
+                val r = Http.request(
+                    p.optString("method", "GET"), p.optString("url"), headers, body,
+                    p.optLong("timeoutMs", 15000), true
+                )
+                val o = JSONObject()
+                o.put("status", r.status)
+                o.put("body", String(r.body, Charsets.UTF_8))
+                return o
+            }
+
+            else -> throw IllegalArgumentException("未知方法: $method")
+        }
+    }
+}

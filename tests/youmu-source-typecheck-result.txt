@@ -1,0 +1,1 @@
+PASS Kotlin type check with signature stubs only (not full Gradle build)

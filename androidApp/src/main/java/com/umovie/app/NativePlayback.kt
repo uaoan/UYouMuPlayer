@@ -1,0 +1,154 @@
+package com.umovie.app
+
+import android.app.Activity
+import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
+import android.media.audiofx.Equalizer
+import android.media.audiofx.LoudnessEnhancer
+import android.os.Handler
+import android.os.Looper
+import android.view.TextureView
+import android.webkit.WebView
+import android.widget.FrameLayout
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import com.umovie.core.Http
+import org.json.JSONObject
+
+/** Media3 decoder, while all controls and gestures remain in HTML. */
+@UnstableApi
+class NativePlayback(private val activity: Activity, private val frame: FrameLayout, private val web: WebView, private val emit: (JSONObject) -> Unit) {
+    private val handler = Handler(Looper.getMainLooper())
+    private var texture: TextureView? = null
+    private var player: ExoPlayer? = null
+    private var generation = 0L
+    private var lastError = ""
+    private var equalizer: Equalizer? = null
+    private var loudness: LoudnessEnhancer? = null
+    private var effectSession = 0
+    private var effectValues: JSONObject? = null
+    private fun releaseAudioEffects(){runCatching{equalizer?.release()};runCatching{loudness?.release()};equalizer=null;loudness=null;effectSession=0}
+    private fun effects(v:JSONObject){
+        effectValues = JSONObject(v.toString())
+        val brightness=v.optDouble("pictureBrightness",100.0).coerceIn(50.0,150.0)/100
+        val contrast=v.optDouble("pictureContrast",100.0).coerceIn(50.0,150.0)/100
+        val sat=v.optDouble("pictureSaturation",100.0).coerceIn(0.0,200.0)/100
+        val temp=v.optDouble("colorTemp",0.0).coerceIn(-100.0,100.0)/100
+        val cm=ColorMatrix().apply{setSaturation(sat.toFloat())}
+        val f=(brightness*contrast).toFloat();val offset=(128*(1-contrast)).toFloat()
+        cm.postConcat(ColorMatrix(floatArrayOf(f*(1+temp*.12).toFloat(),0f,0f,0f,offset,0f,f,0f,0f,offset,0f,0f,f*(1-temp*.12).toFloat(),0f,offset,0f,0f,0f,1f,0f)))
+        texture?.setLayerPaint(Paint().apply{colorFilter=ColorMatrixColorFilter(cm)})
+        val sharp=v.optDouble("sharpen",0.0).coerceIn(0.0,100.0)/100.0
+        if(android.os.Build.VERSION.SDK_INT>=33){
+            if(sharp>0){
+                val shader=android.graphics.RuntimeShader("""
+                    uniform shader content;
+                    uniform float strength;
+                    half4 main(float2 p){
+                        half4 c=content.eval(p);
+                        half3 avg=(content.eval(p+float2(1.0,0.0)).rgb+content.eval(p-float2(1.0,0.0)).rgb+content.eval(p+float2(0.0,1.0)).rgb+content.eval(p-float2(0.0,1.0)).rgb)*0.25;
+                        return half4(clamp(c.rgb+(c.rgb-avg)*half(strength),half3(0.0),half3(c.a)),c.a);
+                    }
+                """.trimIndent());shader.setFloatUniform("strength",(sharp*1.6).toFloat())
+                texture?.setRenderEffect(android.graphics.RenderEffect.createRuntimeShaderEffect(shader,"content"))
+            }else texture?.setRenderEffect(null)
+        }
+        val mode=v.optString("audioPreset","off");val amount=v.optDouble("audioStrength",50.0).coerceIn(0.0,100.0)/100
+        val sid=player?.audioSessionId?:0
+        if(sid<=0)return
+        if(mode=="off"){releaseAudioEffects();return}
+        if(effectSession!=sid){releaseAudioEffects();equalizer=runCatching{Equalizer(0,sid)}.getOrNull();loudness=runCatching{LoudnessEnhancer(sid)}.getOrNull();effectSession=sid}
+        val profile=when(mode){"voice"->doubleArrayOf(-2.0,7.0,2.0);"bass"->doubleArrayOf(9.0,0.0,0.0);"cinema"->doubleArrayOf(5.0,2.0,4.0);"night"->doubleArrayOf(-4.0,4.0,-1.0);else->doubleArrayOf(0.0,0.0,0.0)}
+        val keys=listOf("audioBass","audioVoice","audioTreble")
+        equalizer?.let{eq-> val limits=eq.bandLevelRange;for(i in 0 until eq.numberOfBands.toInt()){val band=i.toShort();val hz=eq.getCenterFreq(band)/1000.0;val n=if(hz<250)0 else if(hz<4000)1 else 2;val gain=((profile[n]+v.optDouble(keys[n],0.0))*amount*100).toInt().coerceIn(limits[0].toInt(),limits[1].toInt());eq.setBandLevel(band,gain.toShort())};eq.setEnabled(true)}
+        loudness?.let{it.setTargetGain((v.optDouble("audioGain",0.0).coerceIn(0.0,6.0)*amount*100).toInt());it.setEnabled(true)}
+        if(equalizer==null&&loudness==null)error("设备未提供原生音效接口")
+    }
+    private val ticker = object : Runnable {
+        override fun run() { snapshot(); if (player != null) handler.postDelayed(this, 250) }
+    }
+    private fun snapshot() {
+        val p = player ?: return
+        emit(JSONObject().put("generation", generation).put("position", p.currentPosition / 1000.0)
+            .put("duration", if (p.duration == C.TIME_UNSET) 0 else p.duration / 1000.0)
+            .put("buffered", p.bufferedPosition / 1000.0).put("playing", p.isPlaying)
+            .put("paused", !p.playWhenReady).put("state", p.playbackState)
+            .put("width", p.videoSize.width).put("height", p.videoSize.height)
+            .put("error", lastError))
+    }
+    private fun layout(p: JSONObject) {
+        val t = texture ?: return
+        val scale = web.width.toDouble() / p.optDouble("viewport", 1.0).coerceAtLeast(1.0)
+        val x = (p.optDouble("x") * scale).toInt(); val y = (p.optDouble("y") * scale).toInt()
+        val w = (p.optDouble("w") * scale).toInt().coerceAtLeast(1); val h = (p.optDouble("h") * scale).toInt().coerceAtLeast(1)
+        t.layoutParams = FrameLayout.LayoutParams(w,h).apply { leftMargin=x; topMargin=y }
+    }
+    fun command(p: JSONObject): Any {
+        when (p.optString("action")) {
+            "open" -> {
+                close(); generation = p.optLong("generation"); lastError = ""
+                val mode = p.optString("decoder", "auto")
+                val selector = MediaCodecSelector { mime, secure, tunneling ->
+                    val all = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
+                    when(mode) { "software" -> all.filter { it.softwareOnly }; "hardware" -> all.filter { it.hardwareAccelerated }; else -> all }
+                }
+                val renderer = DefaultRenderersFactory(activity).setMediaCodecSelector(selector).setEnableDecoderFallback(true)
+                val source = DefaultMediaSourceFactory(OkHttpDataSource.Factory(Http.client))
+                val exo = ExoPlayer.Builder(activity, renderer).setMediaSourceFactory(source)
+                    .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(15000, 60000, 1000, 2500).build()).build()
+                player = exo
+                val t = TextureView(activity); texture = t
+                frame.addView(t, 0, FrameLayout.LayoutParams(1,1)); web.setBackgroundColor(Color.TRANSPARENT)
+                layout(p); exo.setVideoTextureView(t)
+                exo.addListener(object : Player.Listener {
+                    override fun onPlaybackStateChanged(state: Int) { if(state==Player.STATE_READY)effectValues?.let{runCatching{effects(it)}};snapshot() }
+                    override fun onIsPlayingChanged(isPlaying: Boolean) { snapshot() }
+                    override fun onVideoSizeChanged(videoSize: VideoSize) { snapshot() }
+                    override fun onPlayerError(error: PlaybackException) { lastError = error.errorCodeName + ": " + (error.message ?: ""); snapshot() }
+                })
+                val item = MediaItem.Builder().setUri(p.getString("url"))
+                if (p.optBoolean("hls")) item.setMimeType(MimeTypes.APPLICATION_M3U8)
+                exo.setMediaItem(item.build()); exo.playWhenReady = true; exo.prepare()
+                handler.removeCallbacks(ticker); handler.post(ticker)
+            }
+            "preview" -> {
+                // A real frame, only after the requested seek has reached the native decoder.
+                val active = player ?: return JSONObject()
+                val requested = p.optDouble("position", -1.0)
+                if (p.optLong("generation") != generation || requested < 0 || active.playbackState != Player.STATE_READY || kotlin.math.abs(active.currentPosition / 1000.0 - requested) > 0.8) return JSONObject()
+                val bmp = texture?.getBitmap(224, 126) ?: return JSONObject()
+                try {
+                    val output = java.io.ByteArrayOutputStream()
+                    bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 78, output)
+                    return JSONObject().put("jpeg", android.util.Base64.encodeToString(output.toByteArray(), android.util.Base64.NO_WRAP))
+                } finally { bmp.recycle() }
+            }
+            "effects" -> effects(p.optJSONObject("values")?:JSONObject())
+            "layout" -> layout(p)
+            "play" -> player?.play()
+            "pause" -> player?.pause()
+            "seek" -> player?.seekTo((p.optDouble("value",0.0).coerceAtLeast(0.0)*1000).toLong())
+            "speed" -> player?.setPlaybackSpeed(p.optDouble("value",1.0).toFloat())
+            "close" -> close()
+            else -> error("未知原生播放指令")
+        }
+        return true
+    }
+    fun close() {
+        handler.removeCallbacks(ticker); releaseAudioEffects(); effectValues=null; val old = player; player = null; old?.release()
+        texture?.let { frame.removeView(it) }; texture = null; web.setBackgroundColor(Color.TRANSPARENT)
+    }
+}

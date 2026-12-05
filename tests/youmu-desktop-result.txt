@@ -1,0 +1,3 @@
+PASS 1280x820: startup announcement, update lines/links/copy/download/install bridge; backup text/file/network import and export bridge
+PASS Windows-sized: volume wheel immediately hides overlay, right click opens player settings
+PASS 1280: forced update blocks Escape/back/outside click; non-direct link opens browser bridge

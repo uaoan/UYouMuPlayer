@@ -1,0 +1,4 @@
+PASS offline cached HLS relative paths, token and episode isolation
+PASS opaque route lookup, HLS rewriting, token and origin isolation, unsupported protection rejection
+PASS isolated rolling two-second playback transfer meter
+PASS generic HG crypto: ephemeral P256/HKDF agreement, single-use handles, AES-GCM and HMAC vector (local data only)

@@ -1,0 +1,1 @@
+PASS opaque route lookup, HLS rewriting, token and origin isolation, unsupported protection rejection

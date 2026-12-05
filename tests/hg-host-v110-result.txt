@@ -1,0 +1,1 @@
+PASS generic HG video adapter (Node VM + fake host; not QuickJS native or external source)

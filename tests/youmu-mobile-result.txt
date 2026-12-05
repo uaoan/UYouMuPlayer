@@ -1,0 +1,2 @@
+PASS 390x844: startup announcement, update lines/links/copy/download/install bridge; backup text/file/network import and export bridge
+PASS 390: forced update blocks Escape/back/outside click; non-direct link opens browser bridge

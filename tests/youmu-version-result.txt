@@ -1,0 +1,1 @@
+PASS Kotlin version comparison: numeric segments, equal, lower, higher, invalid

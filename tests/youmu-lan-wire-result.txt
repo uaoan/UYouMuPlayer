@@ -1,0 +1,6 @@
+PASS actual TCP encrypted 3 MiB transfer, matching pairing code and acknowledgment
+PASS ciphertext tampering rejected
+PASS oversized frame rejected
+PASS completed MP4 and self-contained HLS cache validation
+PASS path traversal, external segment and missing segment rejection
+PASS cover signature checks

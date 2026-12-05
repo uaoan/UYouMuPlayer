@@ -1,0 +1,24 @@
+PASS drag dismiss
+PASS 390x844: home, image, source picker scroll, settings and return
+PASS 390: equal card widths [114, 114, 114], source-declared filter
+PASS 390x844: category sheet and 40-source search with mocked responses
+PASS 390: fullscreen cache sheet right, speed list
+PASS 390: fullscreen lock/cursor, 5-second rearm on desktop, exit layout, default shortcuts
+PASS touch horizontal gesture (Chromium CDP)
+PASS 390: decoded MP4 seek preview and disabled setting
+PASS 390: DLNA UI discovery, progress, pause, reopen, stop (mock receiver)
+PASS 390x844: late resolver, favorite, cache episode, title detail, categorized menu
+PASS 390x844: cache group, episode and progress UI (mock only)
+PASS 390x844: immediate history navigation and one-character cover fallback
+PASS 390x844: long press drag (mouse)
+PASS 1280x820: home, image, source picker scroll, settings and return
+PASS 1280: equal card widths [182.65625, 182.671875, 182.671875], source-declared filter
+PASS 1280x820: category sheet and 40-source search with mocked responses
+PASS 1280: fullscreen cache sheet right, speed list
+PASS 1280: fullscreen lock/cursor, 5-second rearm on desktop, exit layout, default shortcuts
+PASS 1280: decoded MP4 seek preview and disabled setting
+PASS 1280: DLNA UI discovery, progress, pause, reopen, stop (mock receiver)
+PASS 1280x820: late resolver, favorite, cache episode, title detail, categorized menu
+PASS 1280x820: cache group, episode and progress UI (mock only)
+PASS 1280x820: immediate history navigation and one-character cover fallback
+PASS 1280x820: long press drag (mouse)

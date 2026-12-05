@@ -1,0 +1,12 @@
+PASS 390x844: home, image, source picker scroll, settings and return
+PASS 390x844: detail DOM restored without reloading source.detail
+Enhancement backend: cpu
+PASS 390x844: aspect, gesture/keyboard, actual sharpen pixel difference
+PASS 390x844: mp4 decoded and playback clock advanced; credentials and copy
+PASS 390x844: hls decoded and playback clock advanced; credentials and copy
+PASS 1280x820: home, image, source picker scroll, settings and return
+PASS 1280x820: detail DOM restored without reloading source.detail
+Enhancement backend: cpu
+PASS 1280x820: aspect, gesture/keyboard, actual sharpen pixel difference
+PASS 1280x820: mp4 decoded and playback clock advanced; credentials and copy
+PASS 1280x820: hls decoded and playback clock advanced; credentials and copy

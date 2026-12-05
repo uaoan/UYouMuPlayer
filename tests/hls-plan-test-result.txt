@@ -1,0 +1,5 @@
+PASS actual fMP4 byte-range HLS reconstruction: 4 files, 178144 bytes
+PASS master variant with external audio excluded
+PASS implicit range offset
+PASS protected media rejected
+PASS ffmpeg decoded reconstructed local HLS fixture (not the OkHttp download backend)

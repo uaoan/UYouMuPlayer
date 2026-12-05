@@ -1,0 +1,3 @@
+PASS standard AES-128 encrypted HLS offline plan preserves IV and encrypted segments
+PASS DRM/sample encryption rejection
+PASS FFmpeg decoded reconstructed authorized encrypted HLS fixture (not actual site or OkHttp task)

@@ -1,0 +1,408 @@
+package com.umovie.core
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.Base64
+import java.util.zip.ZipInputStream
+
+class ModuleStore(private val store: Store,
+                  private val indexUrl: String = "https://pub-eb04bc07615c478999ef6ea4cc366e3b.r2.dev/json/%E4%BC%98%E5%B9%95/index.json") {
+    private val modulesDir = File(store.dir, "modules")
+    private val lock = Any()
+
+    init {
+        modulesDir.mkdirs()
+        // Old on-disk index snapshots are no longer used. Installed modules are untouched.
+        runCatching { store.file("index-cache-r2.json").delete() }
+    }
+
+    private fun meta(): JSONObject {
+        val m = store.obj("modules-meta.json")
+        if (!m.has("order")) m.put("order", JSONArray())
+        if (!m.has("enabled")) m.put("enabled", JSONObject())
+        if (!m.has("custom")) m.put("custom", JSONObject())
+        return m
+    }
+
+    private fun saveMeta(m: JSONObject) = store.saveObj("modules-meta.json", m)
+
+    private fun validId(id: String) = Regex("^[a-z0-9_-]{1,32}$").matches(id)
+
+    fun manifest(id: String): JSONObject? {
+        if (!validId(id) || !File(modulesDir, "$id/main.js").isFile) return null
+        val f = File(modulesDir, "$id/manifest.json")
+        if (!f.exists()) return null
+        return runCatching { JSONObject(f.readText(Charsets.UTF_8)) }.getOrNull()
+    }
+
+    fun mainJs(id: String): String? {
+        if (!validId(id)) return null
+        val f = File(modulesDir, "$id/main.js")
+        return if (f.exists()) runCatching { f.readText(Charsets.UTF_8) }.getOrNull() else null
+    }
+
+    data class ModuleFiles(val manifest: JSONObject, val script: String, val catalogKey: String)
+    fun readModule(id:String):ModuleFiles? = synchronized(lock) {
+        val mf=manifest(id) ?: return@synchronized null
+        val script=mainJs(id) ?: return@synchronized null
+        val revision=File(modulesDir,"$id/.revision").takeIf{it.isFile}?.readText()?.trim()
+        val key=if(revision!=null && revision.matches(Regex("[a-f0-9-]{36}"))) revision else
+            java.security.MessageDigest.getInstance("SHA-256").digest((mf.toString()+"\u0000"+script).toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it)}
+        ModuleFiles(mf,script,"__catalog_snapshot_$key")
+    }
+
+    fun installed(): JSONArray {
+        val m = meta()
+        val order = m.optJSONArray("order") ?: JSONArray()
+        val enabled = m.optJSONObject("enabled") ?: JSONObject()
+        val custom = m.optJSONObject("custom") ?: JSONObject()
+        val out = JSONArray()
+        val seen = HashSet<String>()
+        val ids = ArrayList<String>()
+        for (i in 0 until order.length()) ids.add(order.optString(i))
+        modulesDir.listFiles()?.filter { it.isDirectory }?.forEach { d ->
+            if (!ids.contains(d.name)) ids.add(d.name)
+        }
+        for (id in ids) {
+            if (id.isEmpty() || !seen.add(id)) continue
+            val mf = manifest(id) ?: continue
+            val item = JSONObject(mf.toString())
+            item.put("id", id)
+            item.put("enabled", enabled.optBoolean(id, true))
+            item.put("installed", true)
+            val c = custom.optJSONObject(id)
+            if (c != null && c.has("name")) item.put("displayName", c.optString("name"))
+            else item.put("displayName", mf.optString("name", id))
+            out.put(item)
+        }
+        return out
+    }
+
+    fun isEnabled(id: String): Boolean = validId(id) && manifest(id) != null && (meta().optJSONObject("enabled")?.optBoolean(id, true) ?: true)
+
+    fun enabledIds(): List<String> {
+        val list = installed()
+        val out = ArrayList<String>()
+        for (i in 0 until list.length()) {
+            val it = list.getJSONObject(i)
+            if (it.optBoolean("enabled", true)) out.add(it.optString("id"))
+        }
+        return out
+    }
+
+    fun install(manifest: JSONObject, mainJs: String): JSONObject {
+        val id = manifest.optString("id").trim()
+        if (!Regex("^[a-z0-9_-]{1,32}$").matches(id)) throw IllegalArgumentException("模块 id 无效（小写字母/数字/_/-，≤32 字符）")
+        if (manifest.optInt("api", 1) != 1) throw IllegalArgumentException("仅支持 api 1 的模块")
+        val runtime = manifest.optString("runtime", "js")
+        require(runtime in listOf("js","quickjs")) { "仅支持 API-1 js / quickjs 模块" }
+        if(runtime=="quickjs")require(QuickJsHost.available()){ "QuickJS 原生库加载失败，未安装模块" }
+        if (manifest.optString("name").isEmpty()) throw IllegalArgumentException("模块缺少名称")
+        if (manifest.optString("version").isBlank()) throw IllegalArgumentException("模块缺少版本")
+        if (mainJs.toByteArray(Charsets.UTF_8).size > 8 * 1024 * 1024) throw IllegalArgumentException("规则超过 8MB")
+        if (mainJs.isBlank()) throw IllegalArgumentException("main.js 为空")
+        synchronized(lock) {
+            val dir = File(modulesDir, id)
+            val stage = java.nio.file.Files.createTempDirectory(modulesDir.toPath(), ".install-").toFile()
+            val backup = File(modulesDir, ".backup-$id")
+            try {
+                File(stage, "manifest.json").writeText(manifest.toString(2), Charsets.UTF_8)
+                File(stage, "main.js").writeText(mainJs, Charsets.UTF_8)
+                File(stage, ".revision").writeText(java.util.UUID.randomUUID().toString())
+                if (backup.exists()) backup.deleteRecursively()
+                if (dir.exists() && !dir.renameTo(backup)) error("无法备份旧版本")
+                if (!stage.renameTo(dir)) {
+                    if (backup.exists()) backup.renameTo(dir)
+                    error("无法提交安装文件")
+                }
+                backup.deleteRecursively()
+            } finally { stage.deleteRecursively() }
+            val m = meta()
+            val order = m.getJSONArray("order")
+            var found = false
+            for (i in 0 until order.length()) if (order.optString(i) == id) found = true
+            if (!found) order.put(id)
+            saveMeta(m)
+        }
+        return JSONObject().put("id", id).put("name", manifest.optString("name")).put("version", manifest.optString("version"))
+    }
+
+    fun installZip(bytes: ByteArray): JSONObject {
+        if (bytes.size > 8 * 1024 * 1024) throw IllegalArgumentException("模块包超过 8MB")
+        var manifestText: String? = null
+        var mainText: String? = null
+        var total = 0
+        ZipInputStream(bytes.inputStream()).use { zis ->
+            while (true) {
+                val entry = zis.nextEntry ?: break
+                if (entry.isDirectory) continue
+                val name = entry.name.substringAfterLast('/')
+                val output = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                while (true) {
+                    val n = zis.read(buf)
+                    if (n < 0) break
+                    total += n
+                    require(total <= 16 * 1024 * 1024) { "解压后超过 16MB" }
+                    output.write(buf, 0, n)
+                }
+                val data = output.toByteArray()
+                when (name) {
+                    "manifest.json" -> if (manifestText == null) manifestText = String(data, Charsets.UTF_8)
+                    "main.js" -> if (mainText == null) mainText = String(data, Charsets.UTF_8)
+                }
+            }
+        }
+        val mf = manifestText ?: throw IllegalArgumentException("zip 中没有 manifest.json")
+        val mj = mainText ?: throw IllegalArgumentException("zip 中没有 main.js")
+        return install(JSONObject(mf), mj)
+    }
+
+    fun installUrl(rawUrl: String): JSONObject {
+        var url = rawUrl.trim()
+        if (url.isEmpty()) throw IllegalArgumentException("地址为空")
+        if (!url.startsWith("http")) url = "https://$url"
+        val uri = java.net.URI(url)
+        require(uri.scheme in listOf("http","https") && !uri.host.isNullOrBlank()) { "仅支持 HTTP 或 HTTPS 安装地址" }
+        val path = uri.path.orEmpty()
+        if (path.endsWith(".zip", true)) {
+            val r = Http.request("GET", url, emptyMap(), null, 30000, true)
+            if (r.status !in 200..299) throw RuntimeException("下载失败 HTTP ${r.status}")
+            return installZip(r.body)
+        }
+        if (path.endsWith(".json", true) && !path.substringAfterLast('/').equals("manifest.json", true)) {
+            return installText(Http.getString(url, 30000))
+        }
+        val manifestLink=path.endsWith("/manifest.json",true)
+        val mainLink=path.endsWith("/main.js",true)
+        val base=if(manifestLink||mainLink)uri.resolve(".").toString() else url.trimEnd('/')+"/"
+        val mfText=Http.getString(if(manifestLink)url else base+"manifest.json",20000)
+        val mjText=Http.getString(if(mainLink)url else base+"main.js",20000)
+        return install(JSONObject(mfText), mjText)
+    }
+
+    fun installText(text: String): JSONObject {
+        val t = text.trim()
+        if (t.isEmpty()) throw IllegalArgumentException("内容为空")
+        if (t.startsWith("{")) {
+            val o = JSONObject(t)
+            if (HgPackage.matches(o)) {
+                require(t.toByteArray().size <= 512*1024) { "HGhubX 包超限" }
+                val (manifest, code) = HgPackage.convert(o)
+                return install(manifest, code)
+            }
+            val mf = o.optJSONObject("manifest") ?: throw IllegalArgumentException("JSON 需包含 manifest 与内联 JS 字段")
+            require(mf.optString("apiVersion", "1")=="1") { "独立包 API 版本不兼容" }
+            val runtime = mf.opt("runtime")
+            if (runtime is JSONObject) {
+                val kind=runtime.optString("kind")
+                require(kind in listOf("js","quickjs")) { "不支持此独立包运行时：$kind" }
+                require(mf.opt("capabilities") !is JSONObject && validId(mf.optString("id"))) { "此独立包的清单与 API-1 宿主协议不同，不能仅替换 JS 引擎；未安装" }
+                mf.put("runtime",kind)
+            }
+            val mj = listOf("main", "script", "code", "mainJs").mapNotNull { o.opt(it) as? String }.firstOrNull { it.isNotBlank() }
+                ?: error("独立 JSON 包缺少可执行的内联 JS 规则")
+            return install(mf, mj)
+        }
+        return installUrl(t)
+    }
+
+    fun installFiles(manifestText: String, mainText: String): JSONObject =
+        install(JSONObject(manifestText), mainText)
+
+    // ---- online index ----
+    private val indexUrls = listOf(indexUrl)
+
+    private val indexLock = Any()
+    private var sessionIndex: JSONArray? = null
+    private var sessionIndexAt = 0L
+    private val freshHeaders = mapOf("Cache-Control" to "no-cache, no-store, max-age=0", "Pragma" to "no-cache")
+
+    fun index(force: Boolean): JSONArray = synchronized(indexLock) {
+        // Reuse only a recent successful in-process snapshot for internal/bulk operations.
+        // Opening the repository always passes force=true; never fall back to old disk data.
+        if (!force && System.currentTimeMillis() - sessionIndexAt < 10 * 60 * 1000) {
+            sessionIndex?.let { return@synchronized JSONArray(it.toString()) }
+        }
+        sessionIndex = null
+        sessionIndexAt = 0L
+        var lastError: Exception? = null
+        for (url in indexUrls) {
+            try {
+                val response = Http.request("GET", ModuleFilePolicy.freshUrl(url,java.util.UUID.randomUUID().toString()), freshHeaders, null, 20000, true, 4L * 1024 * 1024)
+                require(response.status in 200..299) { "HTTP ${response.status}" }
+                val o = JSONObject(response.body.toString(Charsets.UTF_8).removePrefix("\uFEFF"))
+                require(o.optInt("format", 1) == 1) { "不支持的仓库索引格式" }
+                val data = o.optJSONArray("modules") ?: error("索引缺少 modules 数组")
+                require(data.length() <= 10000) { "索引条目过多" }
+                val ids = HashSet<String>()
+                for (i in 0 until data.length()) {
+                    val entry = data.getJSONObject(i)
+                    require(validId(entry.optString("id")) && ids.add(entry.optString("id"))) { "索引第 ${i+1} 项 ID 无效或重复" }
+                }
+                sessionIndex = JSONArray(data.toString())
+                sessionIndexAt = System.currentTimeMillis()
+                return@synchronized data
+            } catch (e: Exception) { lastError = e }
+        }
+        throw IllegalStateException("无法获取最新模块索引（未使用旧缓存）: ${lastError?.message ?: "网络错误"}", lastError)
+    }
+
+    fun indexWithState(force: Boolean): JSONArray {
+        val data = index(force)
+        val installedList = installed()
+        val installedMap = HashMap<String, JSONObject>()
+        for (i in 0 until installedList.length()) {
+            val it = installedList.getJSONObject(i)
+            installedMap[it.optString("id")] = it
+        }
+        val out = JSONArray()
+        for (i in 0 until data.length()) {
+            val it = JSONObject(data.getJSONObject(i).toString())
+            val id = it.optString("id")
+            val inst = installedMap[id]
+            it.put("installed", inst != null)
+            if (inst != null) {
+                it.put("installedVersion", inst.optString("version"))
+                it.put("enabled", inst.optBoolean("enabled", true))
+                val comparison = compareVersions(inst.optString("version"), it.optString("version"))
+                it.put("hasUpdate", comparison < 0)
+                it.put("versionMismatch", comparison != 0)
+                it.put("needsDowngrade", comparison > 0)
+            } else {
+                it.put("hasUpdate", false)
+            }
+            out.put(it)
+        }
+        return out
+    }
+
+    fun updates(): JSONArray {
+        val data = index(false)
+        val out = JSONArray()
+        val installedList = installed()
+        for (i in 0 until installedList.length()) {
+            val inst = installedList.getJSONObject(i)
+            val id = inst.optString("id")
+            for (j in 0 until data.length()) {
+                val remote = data.getJSONObject(j)
+                if (remote.optString("id") != id) continue
+                if (compareVersions(inst.optString("version"), remote.optString("version")) < 0) {
+                    val u = JSONObject()
+                    u.put("id", id)
+                    u.put("name", inst.optString("displayName"))
+                    u.put("current", inst.optString("version"))
+                    u.put("latest", remote.optString("version"))
+                    out.put(u)
+                }
+                break
+            }
+        }
+        return out
+    }
+
+    fun update(id: String, force: Boolean = true, reinstall: Boolean = false, expectedVersion: String = ""): JSONObject {
+        require(validId(id)) { "模块 ID 无效" }
+        val data = index(force)
+        var entry: JSONObject? = null
+        for (i in 0 until data.length()) {
+            if (data.getJSONObject(i).optString("id") == id) {
+                entry = data.getJSONObject(i)
+                break
+            }
+        }
+        val e = entry ?: throw IllegalArgumentException("索引中没有该模块: $id")
+        val indexVersion=e.optString("version")
+        if(reinstall || expectedVersion.isNotBlank()) require(expectedVersion.isNotBlank() && ModuleFilePolicy.compareVersions(expectedVersion,indexVersion)==0) { "仓库版本已变化，请刷新列表后重新确认" }
+        val nonce=java.util.UUID.randomUUID().toString()
+        val sha = e.optJSONObject("sha256")
+        val manifestRef = ModuleFilePolicy.parse(sha?.optString("manifest.json").orEmpty())
+        val scriptRef = ModuleFilePolicy.parse(sha?.optString("main.js").orEmpty())
+        val bases = ModuleFilePolicy.bases(e.optString("repo"),e.optString("tag"),listOf(manifestRef,scriptRef))
+        // A direct URL is authoritative for its file. Cache it for this attempt only;
+        // legacy CDN fallbacks must not accidentally substitute different direct content.
+        val direct = HashMap<String,ByteArray>()
+        fun fetch(ref:ModuleFilePolicy.Ref,name:String,base:String,max:Long):ByteArray {
+            fun load(url:String):ByteArray {
+                val r=Http.request("GET",ModuleFilePolicy.freshUrl(url,nonce),freshHeaders,null,20000,true,max)
+                require(r.status in 200..299){"HTTP ${r.status}: $name"}
+                return r.body
+            }
+            val bytes=if(ref.url!=null)direct.getOrPut(ref.url){load(ref.url)}else load(base+name)
+            require(bytes.size.toLong()<=max){"$name 文件过大"}
+            try { ModuleFilePolicy.verify(bytes,ref) } catch (e: IllegalArgumentException) { throw IllegalArgumentException("$name: ${e.message}", e) }
+            return bytes
+        }
+        val failures = ArrayList<String>()
+        for (base in bases) {
+            try {
+                val mfText = fetch(manifestRef,"manifest.json",base,1024L*1024).toString(Charsets.UTF_8).removePrefix("\uFEFF")
+                val manifest = JSONObject(mfText)
+                // Check identity before fetching the script. Never rename a different module.
+                ModuleFilePolicy.validateManifest(id, indexVersion,
+                    manifest.optString("id"), manifest.optString("version"), null)
+                val mjText = fetch(scriptRef,"main.js",base,8L*1024*1024).toString(Charsets.UTF_8).removePrefix("\uFEFF")
+                require(mjText.isNotBlank() && !mjText.trimStart().startsWith("<")) { "main.js 返回空内容或网页，而非 JS 规则" }
+                // Serialize the downgrade check with the existing atomic install operation.
+                return synchronized(lock) {
+                    ModuleFilePolicy.validateManifest(id, indexVersion, manifest.optString("id"),
+                        manifest.optString("version"), this.manifest(id)?.optString("version"), reinstall)
+                    install(manifest, mjText).put("indexVersion", indexVersion)
+                }
+            } catch (err: Exception) {
+                val origin = if (base.isEmpty()) "直链" else java.net.URI(base).host
+                failures.add("$origin: ${err.message ?: err.javaClass.simpleName}")
+            }
+        }
+        throw IllegalStateException("安装/更新 $id 失败：${failures.distinct().joinToString("；")}")
+    }
+
+    fun uninstall(id: String) {
+        require(validId(id)) { "模块 ID 无效" }
+        synchronized(lock) {
+            File(modulesDir, id).deleteRecursively()
+            val m = meta()
+            val order = m.getJSONArray("order")
+            val newOrder = JSONArray()
+            for (i in 0 until order.length()) if (order.optString(i) != id) newOrder.put(order.optString(i))
+            m.put("order", newOrder)
+            m.getJSONObject("enabled").remove(id)
+            m.getJSONObject("custom").remove(id)
+            saveMeta(m)
+        }
+    }
+
+    fun setEnabled(id: String, enabled: Boolean) {
+        require(manifest(id) != null) { "模块未安装" }
+        synchronized(lock) {
+            val m = meta()
+            m.getJSONObject("enabled").put(id, enabled)
+            saveMeta(m)
+        }
+    }
+
+    fun reorder(ids: JSONArray) {
+        synchronized(lock) {
+            val m = meta()
+            m.put("order", ids)
+            saveMeta(m)
+        }
+    }
+
+    fun edit(id: String, name: String) {
+        require(manifest(id) != null) { "模块未安装" }
+        synchronized(lock) {
+            val m = meta()
+            val custom = m.getJSONObject("custom")
+            val c = custom.optJSONObject(id) ?: JSONObject()
+            if (name.isNotBlank()) c.put("name", name.trim()) else c.remove("name")
+            custom.put(id, c)
+            saveMeta(m)
+        }
+    }
+
+    companion object {
+        fun compareVersions(a: String, b: String): Int = ModuleFilePolicy.compareVersions(a,b)
+    }
+}
