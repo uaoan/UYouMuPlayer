@@ -17,9 +17,11 @@ keystore.properties
 dist/
 *.log
 
-# 根目录原始截图（README 使用 screenshots/ 内的副本）
+# 根目录原始截图与收款码原图（README 使用 screenshots/ 内的副本）
 /ScreenShot_*.png
 /Screenshot_*.jpg
+/mm_facetoface_collect_qrcode_*.png
+/1796440413152.jpg
 
 # IDE
 .idea/
