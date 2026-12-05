@@ -3,7 +3,7 @@ var Anime4K = (function () {
   var canvas = null, video = null, gl = null, fallbackCanvas = null, soft = null, backend = "none", lastCpuAt = 0;
   var running = false, raf = 0, inited = false;
   var mode = "A", level = 2, anime = false, sharpen = 0, lastTime = -1, dirty = true, errors = 0;
-  var W = 0, H = 0;
+  var W = 0, H = 0, preference="auto", cpuInterval=33;
   var videoTex = null, fbos = [], progs = {};
 
   var VS =
@@ -43,7 +43,7 @@ var Anime4K = (function () {
     "vec3 c=texture2D(t,uv).rgb;" +
     "vec3 b=(texture2D(t,uv+vec2(px.x,0.)).rgb+texture2D(t,uv+vec2(-px.x,0.)).rgb+" +
     "texture2D(t,uv+vec2(0.,px.y)).rgb+texture2D(t,uv+vec2(0.,-px.y)).rgb)*0.25;" +
-    "vec3 sharp=c+(c-b)*str;" +
+    "vec3 delta=c-b;float mag=abs(dot(delta,vec3(.299,.587,.114)));float weight=smoothstep(.006,.055,mag);float detail=dot(delta,vec3(.299,.587,.114))*str*weight/(1.+mag*3.5);vec3 sharp=c+vec3(clamp(detail,-.15,.15));" +
     "gl_FragColor=vec4(clamp(sharp,0.,1.),1.);}";
 
   var DENOISE_FS =
@@ -133,9 +133,12 @@ var Anime4K = (function () {
   // Cap resolution and cadence to avoid blocking the UI on low-end devices.
   function cpuFrame() {
     var w=fallbackCanvas.width,h=fallbackCanvas.height;
+    soft.imageSmoothingEnabled=true;soft.imageSmoothingQuality=Settings.get("superPrecision","balanced")==="smooth"?"medium":"high";
     soft.drawImage(video,0,0,w,h);
-    var data=soft.getImageData(0,0,w,h), src=new Uint8ClampedArray(data.data), dst=data.data;
-    var strength=sharpen/100*1.4+(anime?(0.25+level*.18):0);
+    var data=soft.getImageData(0,0,w,h);
+    var strength=sharpen/100*2.1+(anime?(0.7+level*.52):0),noise=anime&&mode!=="A"?5:2;
+    if(window.FastEnhance&&FastEnhance.run(data.data,w,h,strength,noise,mode==="C"?2:1)){soft.putImageData(data,0,0);api.cpuKernel="wasm";return;}
+    api.cpuKernel="js";var src=new Uint8ClampedArray(data.data),dst=data.data;
     for(var y=1;y<h-1;y++)for(var x=1;x<w-1;x++){
       var i=(y*w+x)*4;
       for(var c=0;c<3;c++){
@@ -162,8 +165,8 @@ var Anime4K = (function () {
       try {
         if(backend==="cpu"){
           var now=performance.now();
-          if(!dirty&&now-lastCpuAt<66){raf=requestAnimationFrame(frame);return;}
-          lastCpuAt=now;cpuFrame();lastTime=video.currentTime;dirty=false;errors=0;if(api.onFrame)api.onFrame();
+          if(!dirty&&now-lastCpuAt<cpuInterval){raf=requestAnimationFrame(frame);return;}
+          lastCpuAt=now;cpuFrame();cpuInterval=Math.max(33,Math.min(140,(performance.now()-now)*2));lastTime=video.currentTime;dirty=false;errors=0;if(api.onFrame)api.onFrame();
           raf=requestAnimationFrame(frame);return;
         }
         gl.bindTexture(gl.TEXTURE_2D, videoTex);
@@ -182,7 +185,7 @@ var Anime4K = (function () {
           drawPass(progs.push, src, fbos[0], vpx, strength * 0.6);
           src = fbos[0].tex;
         }
-        drawPass(progs.refine, src, null, anime ? [1 / W, 1 / H] : vpx, (anime ? 0.25 + level * 0.18 : 0) + sharpen/100*1.4);
+        drawPass(progs.refine, src, null, anime ? [1 / W, 1 / H] : vpx, (anime ? 0.8 + level * 0.55 : 0) + sharpen/100*2.1);
         if(gl.getError()!==gl.NO_ERROR) throw new Error("shader render failed");
         lastTime=video.currentTime; dirty=false; errors=0; if(api.onFrame) api.onFrame();
       } catch(e) { if(++errors>=3){
@@ -196,11 +199,13 @@ var Anime4K = (function () {
 
   var api = {
     backend: "none",
-    init: function (cv, vd, cpuCv) {
-      if (inited && canvas === cv) return true;
+    init: function (cv, vd, cpuCv, prefer) {
+      prefer=prefer||"auto";if (inited && canvas === cv && preference===prefer) return true;
+      api.stop();preference=prefer;
       if(gl){try{fbos.forEach(function(f){gl.deleteTexture(f.tex);gl.deleteFramebuffer(f.fb);});Object.keys(progs).forEach(function(k){if(progs[k])gl.deleteProgram(progs[k].prog);});if(videoTex)gl.deleteTexture(videoTex);if(quad)gl.deleteBuffer(quad);}catch(e){}}
       fbos=[]; W=H=0; inited=false; canvas = cv; video = vd; fallbackCanvas=cpuCv; backend="none"; api.backend=backend; soft=null;
-      gl = canvas.getContext("webgl", { premultipliedAlpha: false, antialias: false, powerPreference: "high-performance", powerPreference: "high-performance" }) ||
+      if(preference==="cpu")return useCpu();
+      gl = canvas.getContext("webgl", { premultipliedAlpha: false, antialias: false, powerPreference: "high-performance" }) ||
         canvas.getContext("experimental-webgl");
       if (!gl) return useCpu();
       progs.copy = compile(VS, COPY_FS);
@@ -230,7 +235,11 @@ var Anime4K = (function () {
       var precision=Settings.get("superPrecision","balanced"),cap=Settings.get("superCap","auto");
       var maxH=cap==="2160"?2160:cap==="1440"?1440:(precision==="quality"?1440:1080),maxW=maxH*16/9;
       var factor=precision==="smooth"?.8:precision==="quality"?2:1.25;
-      var scale=backend==="cpu"?Math.min(1,640/Math.max(1,w),360/Math.max(1,h)):Math.min(Math.max(1,dpr)*factor,2.5,maxW/Math.max(1,w),maxH/Math.max(1,h));
+      var isFast=window.FastEnhance&&FastEnhance.available();
+      var cpuMax=precision==="smooth"?480:precision==="quality"?1080:720;if(!isFast)cpuMax=360;
+      var cpuFactor=anime?[1,1.25,1.5,2][level]:1;
+      var cpuScale=Math.min(Math.max(1,dpr)*cpuFactor,cpuMax*16/9/Math.max(1,w),cpuMax/Math.max(1,h));
+      var scale=backend==="cpu"?cpuScale:Math.min(Math.max(1,dpr)*factor*(anime?1+level*.18:1),2.5,maxW/Math.max(1,w),maxH/Math.max(1,h));
       var nw=Math.max(2,Math.round(w*scale)), nh=Math.max(2,Math.round(h*scale));
       if(nw===W && nh===H) return; W=nw;H=nh;dirty=true;
       if(backend==="cpu"){fallbackCanvas.width=W;fallbackCanvas.height=H;}else{canvas.width=W;canvas.height=H;setupTargets();}

@@ -201,18 +201,6 @@ gradle :desktopApp:packageExe -PrequireBundledEngines=true
 - Experimental basic HG protocol adaptation (`HgPackage.kt`) — **not a full port**; only trusted, structurally valid packages are accepted.
 - Repository indexes and files are fetched over HTTPS and verified. Only install sources you trust.
 
-## Support the Project
-
-YouMu is free and open source, developed and maintained in spare time. If you find it useful, consider buying the author a coffee ☕ — your support keeps the updates coming.
-
-| WeChat Pay | Alipay |
-| :---: | :---: |
-| ![WeChat donation QR](screenshots/donate-wechat.png) | ![Alipay donation QR](screenshots/donate-alipay.jpg) |
-
-- Donations are **entirely voluntary** and unlock nothing — every user gets the same full experience.
-- After scanning, verify the payee nickname (WeChat: 七桐(\*俭), Alipay: 世浅(\*俭)) to make sure the QR code has not been replaced by an impostor.
-- Beyond donating, filing issues, contributing code, improving docs, or simply giving the project a ⭐ Star are all wonderful ways to support it.
-
 ## Disclaimer
 
 - This project is an open-source player shell and source-loading framework. It **does not store, provide, or distribute any video content**; all content comes from third-party sources installed by the user.

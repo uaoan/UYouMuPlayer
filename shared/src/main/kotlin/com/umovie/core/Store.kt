@@ -73,6 +73,22 @@ class Store(val dir: File) {
     }
     fun readViewingBackup(name:String):String { require(name.matches(Regex("viewing-[0-9]+\\.json"))){"无效备份名称"};return readText("backups/$name")?:error("备份不存在") }
 
+    // ---- portable UI layout (presentation only, no code or media data) ----
+    fun exportLayout(): JSONObject = settings().optJSONObject("uiLayoutV1") ?: JSONObject().put("format","youmu-layout").put("schema",1).put("groups",JSONObject()).put("buttons",JSONObject())
+    fun importLayout(text: String): Boolean {
+        require(text.toByteArray(Charsets.UTF_8).size<=1024*1024){"布局备份过大"}
+        val data=JSONObject(text);require(data.optString("format")=="youmu-layout"&&data.optInt("schema")==1){"布局格式无效"}
+        val groups=data.getJSONObject("groups");val buttons=data.getJSONObject("buttons")
+        fun validKey(k:String)=k.isNotBlank()&&k.length<=1500&&k !in listOf("__proto__","constructor","prototype")
+        require(groups.length()<=1000&&buttons.length()<=2000){"布局组件过多"}
+        for(k in groups.keys()){val a=groups.getJSONArray(k);require(validKey(k)&&a.length()<=1000);for(i in 0 until a.length())require(validKey(a.getString(i)))}
+        for(k in buttons.keys()){val b=buttons.getJSONObject(k);require(validKey(k)&&b.getString("mode") in listOf("default","text","icon","both")&&b.getString("label").length<=40&&b.getString("icon").matches(Regex("[A-Za-z][A-Za-z0-9]{0,30}"))){"无效按钮样式"}}
+        setSetting("uiLayoutV1",JSONObject().put("format","youmu-layout").put("schema",1).put("groups",groups).put("buttons",buttons));return true
+    }
+    fun backupLayout(): String = synchronized(lock){var stamp=System.currentTimeMillis();while(file("backups/layout-$stamp.json").exists())stamp++;val name="layout-$stamp.json";writeText("backups/$name",exportLayout().toString(2));name}
+    fun listLayoutBackups(): JSONArray = JSONArray().apply{file("backups").listFiles()?.filter{it.isFile&&it.name.matches(Regex("layout-[0-9]+[.]json"))}?.sortedByDescending{it.lastModified()}?.take(100)?.forEach{put(it.name)}}
+    fun restoreLayout(name:String): Boolean {require(name.matches(Regex("layout-[0-9]+[.]json"))){"备份名无效"};return importLayout(readText("backups/$name")?:error("备份不存在"))}
+
     // ---- settings ----
     fun settings(): JSONObject = obj("settings.json")
 
@@ -218,6 +234,13 @@ class Store(val dir: File) {
             }
             saveArr("search-history.json", out)
         }
+    }
+
+    fun removeSearchHistory(q: String) = synchronized(lock) {
+        val items = arr("search-history.json")
+        val out = JSONArray()
+        for (i in 0 until items.length()) if (items.optString(i) != q) out.put(items.optString(i))
+        saveArr("search-history.json", out)
     }
 
     fun clearSearchHistory() = saveArr("search-history.json", JSONArray())

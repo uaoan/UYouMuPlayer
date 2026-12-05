@@ -65,6 +65,11 @@ class Core(dataDir: File, val platformName: String) {
             "data.fetch" -> return AppTransfer.fetch(p.getString("url"))
             "data.upload" -> return AppTransfer.upload(p.getString("url"),store.exportViewingData().toString(2))
             "app.remoteConfig" -> return remoteApp.check()
+            "layout.export" -> return store.exportLayout()
+            "layout.import" -> return store.importLayout(p.getJSONObject("data").toString())
+            "layout.backup" -> return store.backupLayout()
+            "layout.backups" -> return store.listLayoutBackups()
+            "layout.restore" -> return store.restoreLayout(p.getString("name"))
             "settings.all" -> return store.settings()
             "settings.get" -> return store.settings().opt(p.optString("key"))
             "cast.discover" -> return dlna.discover()
@@ -223,6 +228,7 @@ class Core(dataDir: File, val platformName: String) {
 
             "searchHistory.list" -> return store.searchHistory()
             "searchHistory.add" -> { store.addSearchHistory(p.optString("query")); return true }
+            "searchHistory.remove" -> { store.removeSearchHistory(p.optString("query")); return true }
             "searchHistory.clear" -> { store.clearSearchHistory(); return true }
 
             "danmaku.fetch" -> return danmaku.fetch(p)

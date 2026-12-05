@@ -27,7 +27,7 @@ class ModuleStore(private val store: Store,
 
     private fun saveMeta(m: JSONObject) = store.saveObj("modules-meta.json", m)
 
-    private fun validId(id: String) = Regex("^[a-z0-9_-]{1,32}$").matches(id)
+    private fun validId(id: String) = RepositoryIndexPolicy.validId(id)
 
     fun manifest(id: String): JSONObject? {
         if (!validId(id) || !File(modulesDir, "$id/main.js").isFile) return null
@@ -93,7 +93,7 @@ class ModuleStore(private val store: Store,
 
     fun install(manifest: JSONObject, mainJs: String): JSONObject {
         val id = manifest.optString("id").trim()
-        if (!Regex("^[a-z0-9_-]{1,32}$").matches(id)) throw IllegalArgumentException("模块 id 无效（小写字母/数字/_/-，≤32 字符）")
+        require(validId(id)) { "模块 id 无效（小写字母/数字/_/-，≤64 字符，不允许系统保留名称）" }
         if (manifest.optInt("api", 1) != 1) throw IllegalArgumentException("仅支持 api 1 的模块")
         val runtime = manifest.optString("runtime", "js")
         require(runtime in listOf("js","quickjs")) { "仅支持 API-1 js / quickjs 模块" }
@@ -213,6 +213,7 @@ class ModuleStore(private val store: Store,
 
     // ---- online index ----
     private val indexUrls = listOf(indexUrl)
+    private var indexWarnings: List<String> = emptyList()
 
     private val indexLock = Any()
     private var sessionIndex: JSONArray? = null
@@ -227,6 +228,7 @@ class ModuleStore(private val store: Store,
         }
         sessionIndex = null
         sessionIndexAt = 0L
+        indexWarnings = emptyList()
         var lastError: Exception? = null
         for (url in indexUrls) {
             try {
@@ -236,20 +238,31 @@ class ModuleStore(private val store: Store,
                 require(o.optInt("format", 1) == 1) { "不支持的仓库索引格式" }
                 val data = o.optJSONArray("modules") ?: error("索引缺少 modules 数组")
                 require(data.length() <= 10000) { "索引条目过多" }
-                val ids = HashSet<String>()
-                for (i in 0 until data.length()) {
-                    val entry = data.getJSONObject(i)
-                    require(validId(entry.optString("id")) && ids.add(entry.optString("id"))) { "索引第 ${i+1} 项 ID 无效或重复" }
+                val candidates = (0 until data.length()).map { i ->
+                    val item = data.optJSONObject(i)
+                    // Only download identity determines a conflict. Display-name/description differences
+                    // do not make duplicate entries point at different code.
+                    val sha = item?.optJSONObject("sha256")
+                    val fingerprint = JSONArray().put(item?.optString("repo").orEmpty())
+                        .put(item?.optString("tag").orEmpty()).put(sha?.optString("manifest.json").orEmpty())
+                        .put(sha?.optString("main.js").orEmpty()).toString()
+                    RepositoryIndexPolicy.Candidate(i + 1, (item?.opt("id") as? String).orEmpty(),
+                        (item?.opt("version") as? String).orEmpty(), fingerprint)
                 }
-                sessionIndex = JSONArray(data.toString())
+                val result = RepositoryIndexPolicy.select(candidates)
+                require(data.length() == 0 || result.rows.isNotEmpty()) { "仓库没有可用模块：${result.warnings.take(3).joinToString("；")}" }
+                val clean = JSONArray()
+                result.rows.forEach { clean.put(data.getJSONObject(it.position - 1)) }
+                indexWarnings = result.warnings
+                sessionIndex = JSONArray(clean.toString())
                 sessionIndexAt = System.currentTimeMillis()
-                return@synchronized data
+                return@synchronized clean
             } catch (e: Exception) { lastError = e }
         }
         throw IllegalStateException("无法获取最新模块索引（未使用旧缓存）: ${lastError?.message ?: "网络错误"}", lastError)
     }
 
-    fun indexWithState(force: Boolean): JSONArray {
+    fun indexWithState(force: Boolean): JSONArray = synchronized(indexLock) {
         val data = index(force)
         val installedList = installed()
         val installedMap = HashMap<String, JSONObject>()
@@ -262,6 +275,7 @@ class ModuleStore(private val store: Store,
             val it = JSONObject(data.getJSONObject(i).toString())
             val id = it.optString("id")
             val inst = installedMap[id]
+            if (i == 0 && indexWarnings.isNotEmpty()) it.put("repositoryWarnings", JSONArray(indexWarnings.take(100)))
             it.put("installed", inst != null)
             if (inst != null) {
                 it.put("installedVersion", inst.optString("version"))
@@ -275,7 +289,7 @@ class ModuleStore(private val store: Store,
             }
             out.put(it)
         }
-        return out
+        out
     }
 
     fun updates(): JSONArray {

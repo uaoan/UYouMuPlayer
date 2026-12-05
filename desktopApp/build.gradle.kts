@@ -40,7 +40,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Exe)
             packageName = "优幕"
-            packageVersion = "1.0.0"
+            packageVersion = "1.0.1"
             description = "优幕 - 影视播放器"
             vendor = "优幕"
             modules("java.datatransfer", "java.desktop", "java.instrument", "java.logging", "java.net.http", "java.prefs", "java.xml", "jdk.crypto.ec", "jdk.unsupported")
@@ -52,6 +52,7 @@ compose.desktop {
                 shortcut = true
                 menu = true
                 menuGroup = "优幕"
+                upgradeUuid = "5660defd-a51b-4c3b-ac10-58e227e7d647"
             }
         }
     }

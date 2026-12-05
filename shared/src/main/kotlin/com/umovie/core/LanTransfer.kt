@@ -70,10 +70,10 @@ internal class LanTransfer(private val store:Store,private val downloads:Downloa
     }
     fun send(p:JSONObject):JSONObject{
         start();val peer=peers[p.getString("peer")]?.takeIf{System.currentTimeMillis()-it.time<30_000}?:error("请重新搜索设备")
-        val kind=p.getString("kind");require(kind in listOf("viewing","cache"));val migrate=kind=="cache"&&p.optBoolean("migrate")
+        val kind=p.getString("kind");require(kind in listOf("viewing","cache","layout"));val migrate=kind=="cache"&&p.optBoolean("migrate")
         val ids=p.optJSONArray("ids")?.let{a->(0 until a.length()).map{a.getString(it)}}?:emptyList()
         val entries=if(kind=="cache")downloads.lanSnapshot(ids)else emptyList()
-        val data=if(kind=="viewing")store.exportViewingData().toString().toByteArray(Charsets.UTF_8)else ByteArray(0)
+        val data=when(kind){"viewing"->store.exportViewingData().toString().toByteArray(Charsets.UTF_8);"layout"->store.exportLayout().toString().toByteArray(Charsets.UTF_8);else->ByteArray(0)}
         require(data.size<=AppTransfer.MAX_BACKUP){"备份超过 8 MB"}
         val socket=Socket();val j=claim(socket,"send")?:run{socket.close();error("已有传输正在进行")};j.set("peer" to peer.name,"kind" to kind,"migrate" to migrate)
         thread("youmu-lan-send"){run(j){socket.connect(InetSocketAddress(peer.address,peer.port),5000);transmit(j,kind,entries,data,ids,migrate)}}
@@ -123,17 +123,17 @@ internal class LanTransfer(private val store:Store,private val downloads:Downloa
         val resolved=downloads.lanCover(e.metadata);return when(resolved){is String->fetch(resolved,fallback);is JSONObject->fetch(resolved.optString("url").ifBlank{resolved.optString("address")},resolved.optString("referer").ifBlank{fallback});else->null}
     }
     private fun transmit(j:Job,kind:String,entries:List<DownloadCenter.LanEntry>,data:ByteArray,ids:List<String>,migrate:Boolean){
-        val files=entries.map{mediaFiles(it).toMutableList()};val initial=if(kind=="viewing")data.size.toLong() else files.flatten().sumOf{it.length()};require(initial in 1..MAX_CACHE){"传输大小无效"}
+        val files=entries.map{mediaFiles(it).toMutableList()};val initial=if(kind!="cache")data.size.toLong() else files.flatten().sumOf{it.length()};require(initial in 1..MAX_CACHE){"传输大小无效"}
         val c=channel(j,true);c.text(JSONObject().put("magic",MAGIC).put("kind",kind).put("name",deviceName).put("count",entries.size).put("bytes",initial).put("migrate",migrate).toString())
         j.set("bytes" to initial,"count" to entries.size);approve(j,c);c.text("approved");require(c.text()=="approved"){"对方拒绝连接"};j.set("phase" to "preparing","received" to 0L)
         val temp=store.file("lan-send/${j.id}").apply{mkdirs()};var missing=0;var sent=0L
         try {
             // Resolve covers before announcing the final byte count. The receiver sees preparation heartbeats.
             if(kind=="cache")for(i in entries.indices){j.flow.check();c.text("prepare");val list=files[i];if(list.none{LanCachePolicy.coverName.matches(it.name)}){val dir=File(temp,i.toString()).apply{mkdirs()};val image=cover(entries[i],dir);if(image!=null)list.add(image)else missing++}}
-            val total=if(kind=="viewing")data.size.toLong()else files.flatten().sumOf{it.length()};require(total in 1..MAX_CACHE)
+            val total=if(kind!="cache")data.size.toLong()else files.flatten().sumOf{it.length()};require(total in 1..MAX_CACHE)
             c.text("ready:$total");j.set("phase" to "transfer","bytes" to total,"received" to 0L)
             fun progress(n:Long){j.flow.check();sent+=n;j.progress(n,sent)}
-            if(kind=="viewing")j.flow.send(c,data.inputStream(),data.size.toLong(),::progress) else for(i in entries.indices){
+            if(kind!="cache")j.flow.send(c,data.inputStream(),data.size.toLong(),::progress) else for(i in entries.indices){
                 j.flow.check();val e=entries[i];val list=files[i];c.text(e.metadata.toString());c.text(list.size.toString());for(f in list){j.flow.check();require(f.isFile&&f.length()>0);val length=f.length();c.text(JSONObject().put("name",f.name).put("size",length).toString());f.inputStream().use{j.flow.send(c,it,length,::progress)}};j.set("episodes" to (i+1))
             }
             require(sent==total){"文件大小已变化"};j.flow.check();j.set("phase" to "committing");c.text("finish");val ack=JSONObject(c.text());require(ack.optBoolean("ok")){ack.optString("error","接收端未确认保存")}
@@ -143,16 +143,16 @@ internal class LanTransfer(private val store:Store,private val downloads:Downloa
     }
     private fun receive(j:Job){
         val c=channel(j,false);val offer=JSONObject(c.text());require(offer.optString("magic")==MAGIC)
-        val kind=offer.getString("kind");val count=offer.optInt("count");val initial=offer.getLong("bytes");require(kind in listOf("viewing","cache")&&initial>0&&if(kind=="viewing")count==0&&initial<=AppTransfer.MAX_BACKUP else count in 1..5000&&initial<=MAX_CACHE){"传输类型或大小不受支持"}
+        val kind=offer.getString("kind");val count=offer.optInt("count");val initial=offer.getLong("bytes");require(kind in listOf("viewing","cache","layout")&&initial>0&&if(kind!="cache")count==0&&initial<=(if(kind=="layout")1024L*1024 else AppTransfer.MAX_BACKUP.toLong()) else count in 1..5000&&initial<=MAX_CACHE){"传输类型或大小不受支持"}
         j.set("kind" to kind,"peer" to offer.optString("name").take(80),"bytes" to initial,"count" to count,"migrate" to offer.optBoolean("migrate"))
         approve(j,c);require(c.text()=="approved"){"发送方取消配对"};c.text("approved");j.set("phase" to "preparing","received" to 0L)
         var ready=c.text();var prep=0;while(ready=="prepare"){require(++prep<=count);ready=c.text()};require(ready.startsWith("ready:"));val total=ready.substringAfter(':').toLong();require(total>=initial&&total<=MAX_CACHE&&total-initial<=count*MAX_COVER){"传输大小不符"}
         j.set("phase" to "transfer","bytes" to total,"received" to 0L)
         var received=0L;fun progress(n:Long){j.flow.check();received+=n;require(received<=total){"实际大小超过声明"};j.progress(n,received)}
         val stage=store.file("lan-receive/${j.id}");try{
-            if(kind=="viewing"){
+            if(kind!="cache"){
                 val output=ByteArrayOutputStream(total.toInt());j.flow.receive(c,output,total,::progress);require(c.text()=="finish")
-                j.flow.check();j.set("phase" to "committing");store.importViewingData(output.toString("UTF-8"),j.replace)
+                j.flow.check();j.set("phase" to "committing");if(kind=="layout")store.importLayout(output.toString("UTF-8"))else store.importViewingData(output.toString("UTF-8"),j.replace)
             }else{
                 stage.mkdirs();require(stage.usableSpace>=total){"接收端存储空间不足"};val entries=ArrayList<DownloadCenter.LanEntry>()
                 for(i in 0 until count){val meta=JSONObject(c.text());val n=c.text().toInt();require(n in 1..30004);val dir=File(stage,i.toString()).apply{mkdirs()};val names=HashSet<String>()

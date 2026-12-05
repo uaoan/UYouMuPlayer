@@ -53,16 +53,25 @@ class NativePlayback(private val activity: Activity, private val frame: FrameLay
         texture?.setLayerPaint(Paint().apply{colorFilter=ColorMatrixColorFilter(cm)})
         val sharp=v.optDouble("sharpen",0.0).coerceIn(0.0,100.0)/100.0
         if(android.os.Build.VERSION.SDK_INT>=33){
-            if(sharp>0){
+            val sr=v.optInt("superRes",0).coerceIn(0,3)
+            if(sharp>0 || sr>0){
                 val shader=android.graphics.RuntimeShader("""
                     uniform shader content;
                     uniform float strength;
+                    uniform float detail;
+                    uniform float radius;
                     half4 main(float2 p){
                         half4 c=content.eval(p);
-                        half3 avg=(content.eval(p+float2(1.0,0.0)).rgb+content.eval(p-float2(1.0,0.0)).rgb+content.eval(p+float2(0.0,1.0)).rgb+content.eval(p-float2(0.0,1.0)).rgb)*0.25;
-                        return half4(clamp(c.rgb+(c.rgb-avg)*half(strength),half3(0.0),half3(c.a)),c.a);
+                        half3 l=content.eval(p-float2(radius,0.0)).rgb,r=content.eval(p+float2(radius,0.0)).rgb;
+                        half3 u=content.eval(p-float2(0.0,radius)).rgb,d=content.eval(p+float2(0.0,radius)).rgb;
+                        half3 avg=(l+r+u+d)*0.25;
+                        half3 delta=c.rgb-avg;
+                        half edge=max(max(abs(delta.r),abs(delta.g)),abs(delta.b));
+                        half weight=smoothstep(0.008,0.10,edge)*(1.0-smoothstep(0.24,0.55,edge));
+                        half3 enhanced=c.rgb+delta*(half(strength)+half(detail)*weight);
+                        return half4(clamp(enhanced,half3(0.0),half3(c.a)),c.a);
                     }
-                """.trimIndent());shader.setFloatUniform("strength",(sharp*1.6).toFloat())
+                """.trimIndent());shader.setFloatUniform("strength",(sharp*2.2).toFloat());shader.setFloatUniform("detail",sr*0.95f);shader.setFloatUniform("radius",when(v.optString("superPrecision")){"smooth"->1f;"quality"->1.8f;else->1.35f})
                 texture?.setRenderEffect(android.graphics.RenderEffect.createRuntimeShaderEffect(shader,"content"))
             }else texture?.setRenderEffect(null)
         }
@@ -73,8 +82,8 @@ class NativePlayback(private val activity: Activity, private val frame: FrameLay
         if(effectSession!=sid){releaseAudioEffects();equalizer=runCatching{Equalizer(0,sid)}.getOrNull();loudness=runCatching{LoudnessEnhancer(sid)}.getOrNull();effectSession=sid}
         val profile=when(mode){"voice"->doubleArrayOf(-2.0,7.0,2.0);"bass"->doubleArrayOf(9.0,0.0,0.0);"cinema"->doubleArrayOf(5.0,2.0,4.0);"night"->doubleArrayOf(-4.0,4.0,-1.0);else->doubleArrayOf(0.0,0.0,0.0)}
         val keys=listOf("audioBass","audioVoice","audioTreble")
-        equalizer?.let{eq-> val limits=eq.bandLevelRange;for(i in 0 until eq.numberOfBands.toInt()){val band=i.toShort();val hz=eq.getCenterFreq(band)/1000.0;val n=if(hz<250)0 else if(hz<4000)1 else 2;val gain=((profile[n]+v.optDouble(keys[n],0.0))*amount*100).toInt().coerceIn(limits[0].toInt(),limits[1].toInt());eq.setBandLevel(band,gain.toShort())};eq.setEnabled(true)}
-        loudness?.let{it.setTargetGain((v.optDouble("audioGain",0.0).coerceIn(0.0,6.0)*amount*100).toInt());it.setEnabled(true)}
+        equalizer?.let{eq-> val limits=eq.bandLevelRange;for(i in 0 until eq.numberOfBands.toInt()){val band=i.toShort();val hz=eq.getCenterFreq(band)/1000.0;val n=if(hz<250)0 else if(hz<4000)1 else 2;val gain=((profile[n]*1.45+v.optDouble(keys[n],0.0))*amount*100).toInt().coerceIn(limits[0].toInt(),limits[1].toInt());eq.setBandLevel(band,gain.toShort())};eq.setEnabled(true)}
+        loudness?.let{it.setTargetGain(((v.optDouble("audioGain",0.0).coerceIn(0.0,6.0)+(if(mode=="night") 3.0 else 1.5))*amount*100).toInt());it.setEnabled(true)}
         if(equalizer==null&&loudness==null)error("设备未提供原生音效接口")
     }
     private val ticker = object : Runnable {

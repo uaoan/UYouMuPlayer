@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 540">
+<defs><linearGradient id="bg" x2=".8" y2="1"><stop stop-color="#343c34"/><stop offset="1" stop-color="#141713"/></linearGradient><radialGradient id="glow"><stop stop-color="#d5ac72" stop-opacity=".35"/><stop offset="1" stop-color="#d5ac72" stop-opacity="0"/></radialGradient></defs>
+<rect width="360" height="540" fill="url(#bg)"/><circle cx="180" cy="210" r="150" fill="url(#glow)"/><rect x="20" y="20" width="320" height="500" rx="4" fill="none" stroke="#b49461" stroke-opacity=".55"/><path d="M36 52h288M36 488h288" stroke="#b49461" stroke-opacity=".45"/>
+<g fill="none" stroke="#d5ac72" stroke-width="2"><circle cx="180" cy="226" r="77"/><circle cx="180" cy="226" r="58" stroke-opacity=".45"/><rect x="119" y="185" width="122" height="82" rx="8" fill="#21271f"/><path d="M130 185l18-26h122l-17 26z" fill="#3e4437"/><path d="M148 159l-18 26m52-26l-18 26m52-26l-18 26m52-26l-18 26"/><path d="M168 207l34 19-34 19z" fill="#d5ac72" stroke="none"/></g>
+<g fill="#d6bc92" text-anchor="middle" font-family="sans-serif"><text x="180" y="345" font-size="23" letter-spacing="7">优 幕</text><text x="180" y="373" font-size="10" letter-spacing="4">YOUMU CINEMA</text><text x="180" y="468" font-size="11" fill="#aaa58f" letter-spacing="2">暂无封面 · NO POSTER</text></g>
+</svg>

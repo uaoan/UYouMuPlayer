@@ -1,0 +1,42 @@
+PASS all HTML scripts and new media assets present in host allowlist
+PASS windows host allowlist/Blob fixture loads external scripts
+PASS windows layout editor registered
+PASS windows host CSP permits local WASM
+PASS windows real settings link opens layout tools
+PASS windows valid repository rows with skipped-row warning
+PASS windows timer arrows 9px and all six options
+PASS windows selected timer persists in menu
+PASS windows no missing assets or uncaught JS errors: [][]
+PASS android host allowlist/Blob fixture loads external scripts
+PASS android layout editor registered
+PASS android host CSP permits local WASM
+PASS android real settings link opens layout tools
+PASS android valid repository rows with skipped-row warning
+PASS Android primary tab back follows gesture
+PASS Android primary tab back returns home
+PASS search progress recovers missing start event
+PASS search cancel clears preview
+PASS search commit animates outgoing page
+PASS sources progress recovers missing start event
+PASS sources cancel clears preview
+PASS sources commit animates outgoing page
+PASS downloads progress recovers missing start event
+PASS downloads cancel clears preview
+PASS downloads commit animates outgoing page
+PASS appearance progress recovers missing start event
+PASS appearance cancel clears preview
+PASS appearance commit animates outgoing page
+PASS layoutEditor progress recovers missing start event
+PASS layoutEditor cancel clears preview
+PASS layoutEditor commit animates outgoing page
+PASS playback progress recovers missing start event
+PASS playback cancel clears preview
+PASS playback commit animates outgoing page
+PASS Android modal follows gesture
+PASS Android modal commits close
+PASS android timer arrows 9px and all six options
+PASS android selected timer persists in menu
+PASS Android fullscreen timer uses right panel
+PASS Android fullscreen exit follows gesture
+PASS Android fullscreen back exits fullscreen
+PASS android no missing assets or uncaught JS errors: [][]

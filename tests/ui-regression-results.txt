@@ -1,0 +1,58 @@
+PASS current source second; disabled excluded
+PASS default current source
+PASS default searches only B
+PASS all reuses B and independently fetches A/C
+PASS no duplicate first page
+PASS all pagination appends independent page 2
+PASS scroll loads last page and clears more button
+PASS cached per-source results preserved
+PASS mouse drag switches tab
+PASS preview actual stylesheet renders Studio
+PASS preview search
+PASS preview detail
+PASS preview player
+PASS preview settings
+PASS preview library
+PASS appearance persisted
+PASS settings updated on return
+PASS detail actual data and episode buttons
+PASS windowed anchored menu stays on screen
+PASS volume wheel percentage visible
+PASS repeated wheel resets hide timer
+PASS volume HUD auto hides
+PASS fullscreen uses same anchored menu
+PASS no uncaught JS errors: []
+PASS home title single line and fully visible
+PASS home anchored category grid
+PASS category selection
+PASS home return to top hides
+PASS individual history deletion
+PASS desktop expanded source menu
+PASS compact search item label
+PASS reselected all opens source jump
+PASS search return to top tracks active pane
+PASS new installation defaults Studio
+PASS Android native status bar matches Studio background
+PASS Android home nav visible
+PASS Android history nav visible
+PASS Android main tabs switch without pushing
+PASS real touch swipe transfers pointer capture and switches
+PASS predictive back shows previous page
+PASS cancel returns current page
+PASS predictive back commit
+PASS all seven cache episodes exist
+PASS last cache episode scrolls into view
+PASS all cache actions accessible
+PASS all arrow hidden when inactive
+PASS all arrow visible when selected
+PASS fallback uses designed poster
+PASS content identifies pair in either order
+PASS layout editor reorders real navigation
+PASS live button conversion
+PASS layout persisted
+PASS episode reverse range order
+PASS reversal preserves original episode index
+PASS fullscreen cache side panel
+PASS cache reversal preserves choices
+PASS cache selected episode unchanged
+PASS no mobile JS errors: []

@@ -25,6 +25,7 @@ import android.os.Looper
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.BackEventCompat
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
@@ -132,6 +133,21 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val pairPicker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
+        if (uris.isEmpty()) emit("filePicked", JSONObject().put("cancelled",true).toString())
+        else scope.launch {
+            try {
+                require(uris.size==2){"请选择恰好两个文件"}
+                val files=org.json.JSONArray()
+                for(uri in uris){
+                    val bytes=contentResolver.openInputStream(uri)?.use { input -> val out=java.io.ByteArrayOutputStream();val buf=ByteArray(8192);while(true){val n=input.read(buf);if(n<0)break;require(out.size()+n<=8*1024*1024){"文件超过 8MB"};out.write(buf,0,n)};out.toByteArray() } ?: error("无法读取文件")
+                    files.put(JSONObject().put("name",queryName(uri)).put("text",String(bytes,Charsets.UTF_8)))
+                }
+                emit("filePicked",JSONObject().put("files",files).toString())
+            } catch(e:Throwable){emit("filePicked",JSONObject().put("cancelled",true).put("error",e.message?:"读取失败").toString())}
+        }
+    }
+
     private fun queryName(uri: Uri): String {
         var name = "file"
         runCatching {
@@ -162,6 +178,13 @@ class MainActivity : ComponentActivity() {
         }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackStarted(backEvent: BackEventCompat) {
+                emit("backStarted", JSONObject().put("edge", backEvent.swipeEdge).put("progress", backEvent.progress).toString())
+            }
+            override fun handleOnBackProgressed(backEvent: BackEventCompat) {
+                emit("backProgressed", JSONObject().put("edge", backEvent.swipeEdge).put("progress", backEvent.progress).toString())
+            }
+            override fun handleOnBackCancelled() { emit("backCancelled", "{}") }
             override fun handleOnBackPressed() {
                 emit("back", "{}")
             }
@@ -408,8 +431,9 @@ class MainActivity : ComponentActivity() {
             "device.systemBars" -> {
                 val light = p.optBoolean("light", false)
                 runOnUiThread {
-                    val bg = if (light) 0xFFF4F5F7.toInt() else 0xFF0E1013.toInt()
+                    val bg = runCatching { android.graphics.Color.parseColor(p.optString("background")) }.getOrElse { if (light) 0xFFF4F5F7.toInt() else 0xFF0E1013.toInt() }
                     contentFrame?.setBackgroundColor(bg)
+                    webView?.setBackgroundColor(bg)
                     WindowInsetsControllerCompat(window, window.decorView).apply {
                         isAppearanceLightStatusBars = light
                         isAppearanceLightNavigationBars = light
@@ -450,7 +474,7 @@ class MainActivity : ComponentActivity() {
                     else -> arrayOf("*/*")
                 }
                 runOnUiThread {
-                    runCatching { filePicker.launch(mimes) }.onFailure {
+                    runCatching { if(p.optBoolean("multiple"))pairPicker.launch(arrayOf("*/*")) else filePicker.launch(mimes) }.onFailure {
                         emit("filePicked", JSONObject().put("cancelled", true).toString())
                     }
                 }

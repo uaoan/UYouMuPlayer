@@ -28,6 +28,16 @@ class DesktopBridge(
     private var miniBounds:java.awt.Rectangle?=null
     private var miniState=Frame.NORMAL
     private var dragOffset:java.awt.Point?=null
+    private val dragTimer = javax.swing.Timer(16) { moveDraggedWindow() }.apply { isCoalesce = true }
+    private fun moveDraggedWindow() {
+        val pos = java.awt.MouseInfo.getPointerInfo()?.location ?: return
+        val off = dragOffset ?: return
+        val frame = awtWindow as? Frame
+        if (frame != null && frame.extendedState and Frame.MAXIMIZED_BOTH != 0) return
+        val x = pos.x - off.x; val y = pos.y - off.y
+        if (awtWindow.x != x || awtWindow.y != y) awtWindow.setLocation(x, y)
+    }
+    private fun stopDrag() { dragTimer.stop(); dragOffset = null }
     private fun restoreMini() {
         val bounds=miniBounds?:return; miniBounds=null; awtWindow.isAlwaysOnTop=false; awtWindow.bounds=bounds
         (awtWindow as? Frame)?.extendedState=miniState
@@ -46,7 +56,7 @@ class DesktopBridge(
     @Volatile var sendScript: ((String) -> Unit)? = null
     private val pool = Executors.newFixedThreadPool(6) { r -> Thread(r, "desktop-bridge").apply { isDaemon = true } }
     private val playbackPool=Executors.newFixedThreadPool(3){r->Thread(r,"playback-resolve").apply{isDaemon=true}}
-    fun close() { sendScript = null; pool.shutdownNow();playbackPool.shutdownNow() }
+    fun close() { SwingUtilities.invokeLater { stopDrag() }; sendScript = null; pool.shutdownNow();playbackPool.shutdownNow() }
 
     fun post(method: String, params: String, id: Int) {
         if (method.startsWith("device.")) {
@@ -107,9 +117,9 @@ class DesktopBridge(
                     "minimize" -> minimize()
                     "maximize" -> if(miniBounds!=null)restoreMini() else if(frame!=null) frame.extendedState=if(frame.extendedState and Frame.MAXIMIZED_BOTH!=0)Frame.NORMAL else Frame.MAXIMIZED_BOTH
                     "close" -> {restoreMini();exit()}
-                    "dragStart" -> {val pos=java.awt.MouseInfo.getPointerInfo()?.location;dragOffset=pos?.let{java.awt.Point(it.x-awtWindow.x,it.y-awtWindow.y)}}
-                    "drag" -> {val pos=java.awt.MouseInfo.getPointerInfo()?.location;val off=dragOffset;if(pos!=null&&off!=null&&(frame==null||frame.extendedState and Frame.MAXIMIZED_BOTH==0))awtWindow.setLocation(pos.x-off.x,pos.y-off.y)}
-                    "dragEnd" -> dragOffset=null
+                    "dragStart" -> {val pos=java.awt.MouseInfo.getPointerInfo()?.location;dragOffset=pos?.let{java.awt.Point(it.x-awtWindow.x,it.y-awtWindow.y)};if(dragOffset!=null)dragTimer.start()}
+                    "drag" -> Unit
+                    "dragEnd" -> { moveDraggedWindow(); stopDrag() }
                 }
                 ok(id,true)
             }
@@ -157,19 +167,33 @@ class DesktopBridge(
                 ok(id, JSONObject().put("pending", true))
                 pool.execute {
                     var chosen: File? = null
+                    var selected = emptyArray<File>()
                     SwingUtilities.invokeAndWait {
                         val frame = awtWindow as? Frame
                         val dlg = FileDialog(frame, "选择模块文件", FileDialog.LOAD)
-                        dlg.isMultipleMode = false
+                        dlg.isMultipleMode = p.optBoolean("multiple")
                         when {
                             accept.contains("zip") -> dlg.setFilenameFilter { _, n -> n.lowercase().endsWith(".zip") }
                             accept.contains("json") -> dlg.setFilenameFilter { _, n -> n.lowercase().endsWith(".json") }
                             accept.contains("js") -> dlg.setFilenameFilter { _, n -> n.lowercase().endsWith(".js") }
                         }
                         dlg.isVisible = true
+                        selected = dlg.files
                         val dir = dlg.directory
                         val file = dlg.file
                         if (dir != null && file != null) chosen = File(dir, file)
+                    }
+                    if(p.optBoolean("multiple")) {
+                        try {
+                            if(selected.isEmpty())emit("filePicked",JSONObject().put("cancelled",true).toString())
+                            else {
+                                require(selected.size==2){"请选择恰好两个文件"}
+                                val files=org.json.JSONArray()
+                                for(f in selected){require(f.length()<=8*1024*1024){"文件超过 8MB"};val bytes=f.readBytes();require(bytes.size<=8*1024*1024){"文件超过 8MB"};files.put(JSONObject().put("name",f.name).put("text",String(bytes,Charsets.UTF_8)))}
+                                emit("filePicked",JSONObject().put("files",files).toString())
+                            }
+                        }catch(e:Throwable){emit("filePicked",JSONObject().put("cancelled",true).put("error",e.message?:"读取失败").toString())}
+                        return@execute
                     }
                     val f = chosen
                     if (f == null) {

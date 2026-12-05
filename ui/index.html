@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<title>优幕 1.0.0</title>
+<title>优幕 1.0.1</title>
 <style>html,body{background:#0e1013;color:#e8eaed;margin:0} #startup-status{padding:20px;font:14px sans-serif;line-height:1.6}</style>
 <link rel="stylesheet" href="app.css">
 <link rel="icon" href="youmu.svg" type="image/svg+xml">
@@ -50,18 +50,21 @@ window.addEventListener('unhandledrejection', function (e) {
 
 <script src="core.js"></script>
 <script src="vendor/hls.min.js"></script>
+<script src="enhance-wasm.js"></script>
+<script src="fast-enhance.js"></script>
 <script src="anime4k.js"></script>
 <script src="cast.js"></script>
 <script src="player.js"></script>
 <script src="pages.js"></script>
 <script src="data-app.js"></script>
 <script src="lan-transfer.js"></script>
+<script src="layout-editor.js"></script>
 <script>
 (function waitBridge(attempt) {
   if (typeof startUi === "function") { startUi(); return; }
   if (attempt < 40) { setTimeout(function(){waitBridge(attempt+1);}, 100); return; }
   var page = document.getElementById('page');
-  page.textContent = '优幕 1.0.0 前端脚本加载失败：' + (window.__errors || []).join('；');
+  page.textContent = '优幕 1.0.1 前端脚本加载失败：' + (window.__errors || []).join('；');
   var b = document.createElement('button'); b.textContent='重试'; b.onclick=function(){location.reload();}; page.appendChild(b);
 })(0);
 </script>

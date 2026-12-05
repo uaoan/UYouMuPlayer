@@ -46,7 +46,7 @@ private class EdgePanel(private val core: Core, private val bridge: DesktopBridg
     private var started = false
     @Volatile private var standaloneMode = false
     private val status = JPanel(BorderLayout()).apply { background = Color(22,25,31) }
-    private val message = JLabel("优幕 1.0.0 · 正在等待窗口显示…").apply { foreground = Color(232,234,237) }
+    private val message = JLabel("优幕 1.0.1 · 正在等待窗口显示…").apply { foreground = Color(232,234,237) }
     private val canvas = Canvas().apply { background = Color(14,16,19) }
     private val retry = JButton("重试")
     private val separate = JButton("独立 WebView2 窗口")
@@ -194,7 +194,7 @@ private class EdgePanel(private val core: Core, private val bridge: DesktopBridg
             ready = false
             standaloneMode = true
             SwingUtilities.invokeLater { separate.isEnabled = false; retry.isEnabled = false }
-            val shell = Shell(d).apply { text = "优幕 1.0.0 · 兼容窗口"; layout = FillLayout(); setSize(1280,820) }
+            val shell = Shell(d).apply { text = "优幕 1.0.1 · 兼容窗口"; layout = FillLayout(); setSize(1280,820) }
             installBrowser(d, shell)
             bridge.standaloneWindow = { action -> if (!d.isDisposed) d.asyncExec { if (!shell.isDisposed) when(action){"minimize"->shell.minimized=true;"maximize"->shell.maximized=!shell.maximized;"close"->shell.close();else->Unit} } }
             bridge.standaloneFullscreen = { on -> if (!d.isDisposed) d.asyncExec { if (!shell.isDisposed) shell.fullScreen = on } }
@@ -262,7 +262,7 @@ fun main(args: Array<String>) {
             }else shutdown()
         }
         val state = rememberWindowState(size = DpSize(1280.dp, 820.dp))
-        Window(onCloseRequest = { closeWindow() }, state = state, title = "优幕 1.0.0", undecorated = !standaloneOnly) {
+        Window(onCloseRequest = { closeWindow() }, state = state, title = "优幕 1.0.1", undecorated = !standaloneOnly) {
             val awtWindow = window
             awt=awtWindow
             runCatching { awtWindow.iconImage=object {}.javaClass.getResourceAsStream("/youmu-icon.png")!!.use{javax.imageio.ImageIO.read(it)} }

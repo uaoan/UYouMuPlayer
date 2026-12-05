@@ -20,7 +20,7 @@ class ProxyServer {
     private val imageClient = Http.client.newBuilder().connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS).callTimeout(12, java.util.concurrent.TimeUnit.SECONDS).build()
     @Volatile var uiReader: ((String) -> ByteArray?)? = null
     val uiUrl: String get() = "$base/ui/$token/index.html"
-    private val uiTypes = mapOf("index.html" to "text/html", "app.css" to "text/css", "core.js" to "application/javascript", "pages.js" to "application/javascript", "player.js" to "application/javascript", "cast.js" to "application/javascript", "data-app.js" to "application/javascript", "lan-transfer.js" to "application/javascript", "youmu.svg" to "image/svg+xml", "anime4k.js" to "application/javascript", "vendor/hls.min.js" to "application/javascript")
+    private val uiTypes = mapOf("index.html" to "text/html", "app.css" to "text/css", "core.js" to "application/javascript", "pages.js" to "application/javascript", "player.js" to "application/javascript", "cast.js" to "application/javascript", "data-app.js" to "application/javascript", "lan-transfer.js" to "application/javascript", "youmu.svg" to "image/svg+xml", "anime4k.js" to "application/javascript", "vendor/hls.min.js" to "application/javascript", "layout-editor.js" to "application/javascript", "enhance-wasm.js" to "application/javascript", "fast-enhance.js" to "application/javascript", "cover-default.svg" to "image/svg+xml", "enhance.wasm" to "application/wasm")
     private val mediaClient = Http.client.newBuilder().readTimeout(60, java.util.concurrent.TimeUnit.SECONDS).callTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS).build()
     private val meter = PlaybackMeter()
     fun speed(id:String):Long? = meter.rate(id)
@@ -136,7 +136,7 @@ class ProxyServer {
             val type = uiTypes[name]
             val bytes = if (type != null && method in listOf("GET", "HEAD")) uiReader?.invoke(name) else null
             if (bytes == null) { out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()); out.flush(); return }
-            out.write("HTTP/1.1 200 OK\r\nContent-Type: $type; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: data:; connect-src 'self' blob:; worker-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'none'\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n".toByteArray())
+            out.write("HTTP/1.1 200 OK\r\nContent-Type: $type; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: data:; connect-src 'self' blob:; worker-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'none'\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n".toByteArray())
             if (method == "GET") out.write(bytes)
             out.flush(); return
         }
