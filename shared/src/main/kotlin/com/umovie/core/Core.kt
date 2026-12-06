@@ -20,7 +20,7 @@ class Core(dataDir: File, val platformName: String) {
     init {
         proxy.start()
         downloads = DownloadCenter(store,runtime,proxy)
-        lan = LanTransfer(store,downloads,platformName)
+        lan = LanTransfer(store,downloads,platformName,moduleStore=modules)
         watch = LanTransfer(store,downloads,platformName,39453,true,proxy)
     }
     fun stopLan(){lan.close();watch.close()}
@@ -111,9 +111,12 @@ class Core(dataDir: File, val platformName: String) {
                 return true
             }
 
+            "category.filters" -> return CategoryCatalog.filters()
+            "category.list" -> return CategoryCatalog.list(p)
             "index.list" -> return modules.indexWithState(true)
             "modules.list" -> return modules.installed()
             "modules.installUrl" -> return modules.installUrl(p.optString("url"))
+            "modules.importBundle" -> return modules.importBundle(Base64.getDecoder().decode(p.getString("base64")))
             "modules.installZip" -> {
                 val bytes = Base64.getDecoder().decode(p.optString("base64"))
                 return modules.installZip(bytes)

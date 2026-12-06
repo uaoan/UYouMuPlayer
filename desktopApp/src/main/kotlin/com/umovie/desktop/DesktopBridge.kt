@@ -13,7 +13,8 @@ class DesktopBridge(
     private val core: Core,
     private val exit: () -> Unit,
     private val awtWindow: java.awt.Window,
-    private val forceExit: () -> Unit = exit
+    private val forceExit: () -> Unit = exit,
+    private val diagnostic: (String) -> Unit = {}
 ) {
     @Volatile var onUiReady: ((String) -> Unit)? = null
     @Volatile var onWindowLayout: (() -> Unit)? = null
@@ -27,9 +28,20 @@ class DesktopBridge(
     private var pipPlaying=false
     private var miniBounds:java.awt.Rectangle?=null
     private var miniState=Frame.NORMAL
+    private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
     private var dragOffset:java.awt.Point?=null
-    private val dragTimer = javax.swing.Timer(16) { moveDraggedWindow() }.apply { isCoalesce = true }
+    private val dragTimer = javax.swing.Timer(16) {
+        if (!closed.get()) try { moveDraggedWindow() } catch (e: RuntimeException) { diagnostic("Window drag: ${e.stackTraceToString()}"); stopDrag() }
+    }.apply { isCoalesce = true }
+    private val focusListener = object : java.awt.event.WindowAdapter() {
+        override fun windowLostFocus(e: java.awt.event.WindowEvent) { stopDrag() }
+    }
+    init {
+        // A lost pointer-up during focus changes must not leave the native drag timer running.
+        SwingUtilities.invokeLater { if (!closed.get()) awtWindow.addWindowFocusListener(focusListener) }
+    }
     private fun moveDraggedWindow() {
+        if (!awtWindow.isShowing) { stopDrag(); return }
         val pos = java.awt.MouseInfo.getPointerInfo()?.location ?: return
         val off = dragOffset ?: return
         val frame = awtWindow as? Frame
@@ -52,25 +64,46 @@ class DesktopBridge(
             emit("pip",JSONObject().put("on",true).toString())
         }else if(miniBounds!=null){restoreMini()}else frame.extendedState=frame.extendedState or Frame.ICONIFIED
     }
-    fun requestExit() = exit()
+    fun requestExit() { if (!closed.get()) exit() }
     @Volatile var sendScript: ((String) -> Unit)? = null
     private val pool = Executors.newFixedThreadPool(6) { r -> Thread(r, "desktop-bridge").apply { isDaemon = true } }
     private val playbackPool=Executors.newFixedThreadPool(3){r->Thread(r,"playback-resolve").apply{isDaemon=true}}
-    fun close() { SwingUtilities.invokeLater { stopDrag() }; sendScript = null; pool.shutdownNow();playbackPool.shutdownNow() }
+    fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        val clearWindowHooks = Runnable { stopDrag(); awtWindow.removeWindowFocusListener(focusListener) }
+        if (SwingUtilities.isEventDispatchThread()) clearWindowHooks.run() else SwingUtilities.invokeLater(clearWindowHooks)
+        sendScript = null; onUiReady = null; onWindowLayout = null
+        standaloneWindow = null; standaloneFullscreen = null
+        pool.shutdownNow(); playbackPool.shutdownNow()
+    }
 
-    fun post(method: String, params: String, id: Int) {
-        if (method.startsWith("device.")) {
-            handleDevice(method, params, id)
-            return
-        }
-        (if(method=="source.resolve"||method=="proxy.prepare")playbackPool else pool).execute {
-            val result = core.dispatch(method, params)
-            resolve(id, result)
+    private fun failed(id: Int, label: String, error: RuntimeException) {
+        diagnostic("Bridge $label: ${error.stackTraceToString()}")
+        if (!closed.get()) resolve(id, JSONObject().put("ok", false).put("error", "操作失败，请重试").toString())
+    }
+
+    private fun onEdt(id: Int, label: String, action: () -> Unit) {
+        SwingUtilities.invokeLater {
+            if (!closed.get()) try { action() } catch (e: RuntimeException) { failed(id, label, e) }
         }
     }
 
+    fun post(method: String, params: String, id: Int) {
+        if (closed.get()) return
+        try {
+            if (method.startsWith("device.")) {
+                handleDevice(method, params, id)
+                return
+            }
+            (if(method=="source.resolve"||method=="proxy.prepare")playbackPool else pool).execute {
+                if (!closed.get()) try { resolve(id, core.dispatch(method, params)) }
+                catch (e: RuntimeException) { failed(id, method, e) }
+            }
+        } catch (e: RuntimeException) { if (!closed.get()) failed(id, method, e) }
+    }
+
     private fun resolve(id: Int, resultJson: String) {
-        sendScript?.invoke("window.__resolve($id, ${JSONObject.quote(resultJson)})")
+        if (!closed.get()) sendScript?.invoke("window.__resolve($id, ${JSONObject.quote(resultJson)})")
     }
 
     private fun ok(id: Int, data: Any?) {
@@ -78,15 +111,18 @@ class DesktopBridge(
     }
 
     private fun emit(event: String, json: String) {
-        sendScript?.invoke("window.__emit(${JSONObject.quote(event)}, ${JSONObject.quote(json)})")
+        if (!closed.get()) sendScript?.invoke("window.__emit(${JSONObject.quote(event)}, ${JSONObject.quote(json)})")
     }
 
     private fun handleDevice(method: String, params: String, id: Int) {
         val p = runCatching { JSONObject(params) }.getOrElse { JSONObject() }
         when (method) {
+            "device.savePoster" -> pool.execute {
+                try { val raw=p.getString("png");require(raw.length<=12*1024*1024){"图片过大"};val bytes=java.util.Base64.getDecoder().decode(raw);require(bytes.size in 8..8*1024*1024 && bytes.take(8).map{it.toInt() and 255}==listOf(137,80,78,71,13,10,26,10)){"无效 PNG 图片"};val name=p.optString("name","影视封面").map{if(it.isLetterOrDigit()||it=='-'||it=='_'||it==' ')it else '_'}.joinToString("").take(80).ifBlank{"影视封面"}+".png";var selected:File?=null;SwingUtilities.invokeAndWait{val d=FileDialog(awtWindow as? Frame,"保存图片",FileDialog.SAVE);d.file=name;d.isVisible=true;if(d.directory!=null&&d.file!=null){val filename=d.file;selected=File(d.directory,if(filename.endsWith(".png",true))filename else filename+".png")};d.dispose()};val file=selected;if(file==null){ok(id,false)}else{file.writeBytes(bytes);ok(id,true);emit("posterSaved",JSONObject().put("ok",true).toString())} }catch(e:Throwable){resolve(id,JSONObject().put("ok",false).put("error",e.message?:"保存图片失败").toString())}
+            }
             "device.saveBackup" -> {
                 ok(id,true)
-                pool.execute { try { var selected:File?=null;SwingUtilities.invokeAndWait { val d=FileDialog(awtWindow as? Frame,"导出优幕备份",FileDialog.SAVE);d.file="优幕-观看记录-${System.currentTimeMillis()}.json";d.isVisible=true;if(d.directory!=null&&d.file!=null)selected=File(d.directory,d.file);d.dispose() };val f=selected;if(f==null)emit("backupSaved",JSONObject().put("cancelled",true).toString()) else { f.writeText(p.getString("text"),Charsets.UTF_8);emit("backupSaved",JSONObject().put("ok",true).put("path",f.absolutePath).toString()) } }
+                pool.execute { try { var selected:File?=null;SwingUtilities.invokeAndWait { val d=FileDialog(awtWindow as? Frame,"导出优幕备份",FileDialog.SAVE);d.file=if(p.optString("kind")=="layout")"调整界面.json" else "优幕-观看记录-${System.currentTimeMillis()}.json";d.isVisible=true;if(d.directory!=null&&d.file!=null)selected=File(d.directory,d.file);d.dispose() };val f=selected;if(f==null)emit("backupSaved",JSONObject().put("cancelled",true).toString()) else { f.writeText(p.getString("text"),Charsets.UTF_8);emit("backupSaved",JSONObject().put("ok",true).put("path",f.absolutePath).toString()) } }
                     catch(e:Throwable){emit("backupSaved",JSONObject().put("error",e.message?:"保存失败").toString())} }
             }
             "device.openExternal" -> pool.execute {
@@ -106,12 +142,13 @@ class DesktopBridge(
                     if(agreed)java.awt.Desktop.getDesktop().open(f);ok(id,agreed)
                 }catch(e:Throwable){resolve(id,JSONObject().put("ok",false).put("error",e.message?:"无法启动安装程序").toString())}
             }
-            "device.pipState" -> SwingUtilities.invokeLater {
+            "device.pipState" -> onEdt(id, method) {
                 pipEnabled=p.optBoolean("enabled");pipPlaying=p.optBoolean("playing");if(!pipEnabled)restoreMini();ok(id,true)
             }
-            "device.window" -> SwingUtilities.invokeLater {
+            "device.window" -> onEdt(id, method) {
                 val a=p.optString("action");val stand=standaloneWindow
-                if(stand!=null){stand(a);ok(id,true);return@invokeLater}
+                if (a == "close") diagnostic("Explicit device.window close")
+                if(stand!=null){stand(a);ok(id,true);return@onEdt}
                 val frame=awtWindow as? Frame
                 when(a){
                     "minimize" -> minimize()
@@ -127,10 +164,10 @@ class DesktopBridge(
                 if (p.optInt("width") > 1 && p.optInt("height") > 1) onUiReady?.invoke(p.toString())
                 ok(id, true)
             }
-            "device.openCacheFolder" -> SwingUtilities.invokeLater {
+            "device.openCacheFolder" -> onEdt(id, method) {
                 runCatching { java.awt.Desktop.getDesktop().open(File(core.downloads.path()));ok(id,true) }.onFailure { resolve(id,JSONObject().put("ok",false).put("error","无法打开缓存目录：${it.message}").toString()) }
             }
-            "device.copy" -> SwingUtilities.invokeLater {
+            "device.copy" -> onEdt(id, method) {
                 runCatching {
                     java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(java.awt.datatransfer.StringSelection(p.optString("text")), null)
                     ok(id, true)
@@ -142,7 +179,7 @@ class DesktopBridge(
                 val on = p.optBoolean("on", false)
                 val standalone = standaloneFullscreen
                 if (standalone != null) { standalone(on); ok(id, true); return }
-                SwingUtilities.invokeLater {
+                onEdt(id, method) {
                     runCatching {
                         val frame = awtWindow as? Frame
                         if (on && fullscreenBounds == null) {
@@ -157,10 +194,29 @@ class DesktopBridge(
                         }
                         awtWindow.validate(); awtWindow.repaint()
                         onWindowLayout?.invoke()
-                        listOf(80,250,600).forEach { delay -> javax.swing.Timer(delay) { onWindowLayout?.invoke(); emit("windowLayout", "{}") }.apply { isRepeats=false; start() } }
+                        listOf(80,250,600).forEach { delay -> javax.swing.Timer(delay) { if (!closed.get()) onEdt(id, method) { onWindowLayout?.invoke(); emit("windowLayout", "{}") } }.apply { isRepeats=false; start() } }
                     }
                 }
                 ok(id, true)
+            }
+            "device.exportModules" -> {
+                ok(id,true)
+                pool.execute { try {
+                    val a=p.getJSONArray("ids");val ids=(0 until a.length()).map{a.getString(it)}
+                    val bundle=core.modules.exportBundle(ids);val bytes=bundle.bytes;var dest:File?=null
+                    SwingUtilities.invokeAndWait { val d=FileDialog(awtWindow as? Frame,"导出视频源",FileDialog.SAVE);d.file=bundle.fileName;d.isVisible=true;if(d.directory!=null&&d.file!=null)dest=File(d.directory,if(d.file.endsWith(".zip",true))d.file else d.file+".zip");d.dispose() }
+                    if(dest==null)emit("moduleExported",JSONObject().put("cancelled",true).toString()) else {dest!!.writeBytes(bytes);emit("moduleExported",JSONObject().put("ok",true).toString())}
+                }catch(e:Throwable){emit("moduleExported",JSONObject().put("error",e.message?:"导出失败").toString())} }
+            }
+            "device.importModuleFolders", "device.importModuleZips" -> {
+                ok(id,true)
+                pool.execute { try {
+                    val folders=method.endsWith("Folders");var selected=emptyArray<File>()
+                    SwingUtilities.invokeAndWait { val d=javax.swing.JFileChooser();d.dialogTitle=if(folders)"选择一个或多个视频源文件夹" else "选择 ZIP 模块包";d.isMultiSelectionEnabled=true;d.fileSelectionMode=if(folders)javax.swing.JFileChooser.DIRECTORIES_ONLY else javax.swing.JFileChooser.FILES_ONLY;if(!folders){d.fileFilter=javax.swing.filechooser.FileNameExtensionFilter("ZIP 模块包","zip");d.isAcceptAllFileFilterUsed=false};if(d.showOpenDialog(awtWindow)==javax.swing.JFileChooser.APPROVE_OPTION)selected=d.selectedFiles.ifEmpty{arrayOf(d.selectedFile)} }
+                    val result=org.json.JSONArray();var installed=0
+                    for(f in selected)try{if(folders){val mf=File(f,"manifest.json");val js=File(f,"main.js");require(mf.isFile&&js.isFile&&mf.length()<=8*1024*1024&&js.length()<=8*1024*1024){"缺少模块文件或文件过大"};core.modules.installFiles(mf.readText(),js.readText());installed++}else{require(f.length()<=com.umovie.core.ModuleStore.MAX_BUNDLE){"ZIP 超过 32MB"};val r=core.modules.importBundle(f.readBytes());installed+=r.getJSONArray("installed").length();val failed=r.getJSONArray("failed");for(i in 0 until failed.length())result.put(failed.getJSONObject(i))}}catch(e:Exception){result.put(JSONObject().put("id",f.name).put("error",e.message?:"导入失败"))}
+                    emit("moduleImported",JSONObject().put("cancelled",selected.isEmpty()).put("installed",installed).put("failed",result).toString())
+                }catch(e:Throwable){emit("moduleImported",JSONObject().put("error",e.message?:"导入失败").toString())} }
             }
             "device.pickFile" -> {
                 val accept = p.optString("accept", "*/*")
@@ -216,7 +272,10 @@ class DesktopBridge(
             }
             "device.exit" -> {
                 ok(id, true)
-                SwingUtilities.invokeLater { if(p.optBoolean("force")) forceExit() else exit() }
+                onEdt(id, method) {
+                    diagnostic("Explicit device.exit; force=${p.optBoolean("force")}")
+                    if(p.optBoolean("force")) forceExit() else exit()
+                }
             }
             else -> ok(id, JSONObject().put("unsupported", true))
         }

@@ -96,6 +96,12 @@ class MainActivity : ComponentActivity() {
             runCatching { startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW).setDataAndType(uri,contentResolver.getType(uri)?:"video/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),"打开缓存文件")) }
         }
     }
+    private var pendingPoster: ByteArray? = null
+    private val posterPicker = registerForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
+        val bytes=pendingPoster;pendingPoster=null
+        if(uri==null||bytes==null){emit("posterSaved",JSONObject().put("cancelled",true).toString());return@registerForActivityResult}
+        scope.launch { try { contentResolver.openOutputStream(uri,"wt")?.use{it.write(bytes)} ?: error("无法写入图片");emit("posterSaved",JSONObject().put("ok",true).toString()) }catch(e:Throwable){emit("posterSaved",JSONObject().put("error",e.message?:"保存图片失败").toString())} }
+    }
     private var pendingExport: String? = null
     private var stagedUpdate: File? = null
     private val updating = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -113,6 +119,32 @@ class MainActivity : ComponentActivity() {
         require(incoming.packageName==packageName){"安装包应用 ID 不一致"}
         require(incoming.signatures?.toSet()==installed.signatures?.toSet()&&!incoming.signatures.isNullOrEmpty()){ "安装包签名与当前应用不一致" }
         require(incoming.versionCode>=installed.versionCode){"安装包构建号低于当前应用"}
+    }
+
+    private var pendingModuleZip: ByteArray? = null
+    private val moduleSavePicker = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        val bytes=pendingModuleZip;pendingModuleZip=null
+        if(uri==null||bytes==null)emit("moduleExported",JSONObject().put("cancelled",true).toString()) else scope.launch { try { contentResolver.openOutputStream(uri,"wt")?.use{it.write(bytes)}?:error("无法写入 ZIP");emit("moduleExported",JSONObject().put("ok",true).toString()) }catch(e:Throwable){emit("moduleExported",JSONObject().put("error",e.message?:"导出失败").toString())} }
+    }
+    private fun moduleBytes(uri:Uri,max:Int):ByteArray = contentResolver.openInputStream(uri)?.use{input->val out=java.io.ByteArrayOutputStream();val buf=ByteArray(8192);while(true){val n=input.read(buf);if(n<0)break;require(out.size()+n<=max){"文件过大"};out.write(buf,0,n)};out.toByteArray()}?:error("无法读取文件")
+    private val moduleZipPicker=registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){uris ->
+        scope.launch { val failed=org.json.JSONArray();var installed=0
+            for(uri in uris)try{val r=core.modules.importBundle(moduleBytes(uri,com.umovie.core.ModuleStore.MAX_BUNDLE));installed+=r.getJSONArray("installed").length();val f=r.getJSONArray("failed");for(i in 0 until f.length())failed.put(f.getJSONObject(i))}catch(e:Throwable){failed.put(JSONObject().put("id",queryName(uri)).put("error",e.message?:"导入失败"))}
+            emit("moduleImported",JSONObject().put("cancelled",uris.isEmpty()).put("installed",installed).put("failed",failed).toString())
+        }
+    }
+    private data class SourceFolder(val id:String,val name:String,val manifest:Uri,val script:Uri)
+    private fun treeChildren(tree:Uri,id:String):List<Triple<String,String,String>> {
+        val result=mutableListOf<Triple<String,String,String>>()
+        contentResolver.query(android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(tree,id),arrayOf(android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE),null,null,null)?.use{c->while(c.moveToNext())result.add(Triple(c.getString(0),c.getString(1),c.getString(2)))}
+        return result
+    }
+    private val moduleFolderPicker=registerForActivityResult(ActivityResultContracts.OpenDocumentTree()){tree ->
+        if(tree==null)emit("moduleImported",JSONObject().put("cancelled",true).toString()) else scope.launch {
+            try { val root=android.provider.DocumentsContract.getTreeDocumentId(tree);val children=treeChildren(tree,root);val dirs=listOf(Triple(root,"当前文件夹",android.provider.DocumentsContract.Document.MIME_TYPE_DIR))+children.filter{it.third==android.provider.DocumentsContract.Document.MIME_TYPE_DIR};val folders=dirs.mapNotNull{dir->val fs=if(dir.first==root)children else treeChildren(tree,dir.first);val mf=fs.find{it.second=="manifest.json"&&it.third!=android.provider.DocumentsContract.Document.MIME_TYPE_DIR};val js=fs.find{it.second=="main.js"&&it.third!=android.provider.DocumentsContract.Document.MIME_TYPE_DIR};if(mf==null||js==null)null else SourceFolder(dir.first,dir.second,android.provider.DocumentsContract.buildDocumentUriUsingTree(tree,mf.first),android.provider.DocumentsContract.buildDocumentUriUsingTree(tree,js.first))};require(folders.isNotEmpty()){ "当前目录及其直接子文件夹中没有完整模块" }
+                runOnUiThread { val chosen=BooleanArray(folders.size){true};android.app.AlertDialog.Builder(this@MainActivity).setTitle("选择要导入的视频源文件夹").setMultiChoiceItems(folders.map{it.name}.toTypedArray(),chosen){_,i,on->chosen[i]=on}.setNegativeButton("取消"){_,_->emit("moduleImported",JSONObject().put("cancelled",true).toString())}.setOnCancelListener{emit("moduleImported",JSONObject().put("cancelled",true).toString())}.setPositiveButton("导入"){_,_->scope.launch{val failed=org.json.JSONArray();var n=0;for((i,f) in folders.withIndex())if(chosen[i])try{core.modules.installFiles(String(moduleBytes(f.manifest,8*1024*1024),Charsets.UTF_8),String(moduleBytes(f.script,8*1024*1024),Charsets.UTF_8));n++}catch(e:Throwable){failed.put(JSONObject().put("id",f.name).put("error",e.message?:"导入失败"))};emit("moduleImported",JSONObject().put("installed",n).put("failed",failed).toString())}}.show() }
+            }catch(e:Throwable){emit("moduleImported",JSONObject().put("error",e.message?:"文件夹读取失败").toString())}
+        }
     }
 
     private val filePicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -362,9 +394,12 @@ class MainActivity : ComponentActivity() {
     private fun handleDevice(method: String, params: String, id: Int) {
         val p = runCatching { JSONObject(params) }.getOrElse { JSONObject() }
         when (method) {
+            "device.savePoster" -> {
+                scope.launch { try { val raw=p.getString("png");require(raw.length<=12*1024*1024){"图片过大"};val bytes=android.util.Base64.decode(raw,android.util.Base64.DEFAULT);require(bytes.size in 8..8*1024*1024 && bytes.take(8).map{it.toInt() and 255}==listOf(137,80,78,71,13,10,26,10)){"无效 PNG 图片"};val name=p.optString("name","影视封面").map{if(it.isLetterOrDigit()||it=='-'||it=='_'||it==' ')it else '_'}.joinToString("").take(80).ifBlank{"影视封面"}+".png";runOnUiThread { if(pendingPoster!=null){resolve(id,JSONObject().put("ok",false).put("error","已有图片保存窗口").toString());return@runOnUiThread};pendingPoster=bytes;runCatching{posterPicker.launch(name);ok(id,true)}.onFailure{pendingPoster=null;resolve(id,JSONObject().put("ok",false).put("error","无法打开保存窗口").toString())} } }catch(e:Throwable){resolve(id,JSONObject().put("ok",false).put("error",e.message?:"保存失败").toString())} }
+            }
             "device.saveBackup" -> runOnUiThread {
                 if(pendingExport!=null){resolve(id,JSONObject().put("ok",false).put("error","已有保存窗口").toString());return@runOnUiThread}
-                pendingExport=p.optString("text");runCatching{savePicker.launch("优幕-观看记录-${System.currentTimeMillis()}.json");ok(id,true)}.onFailure{pendingExport=null;resolve(id,JSONObject().put("ok",false).put("error",it.message).toString())}
+                pendingExport=p.optString("text");runCatching{savePicker.launch(if(p.optString("kind")=="layout")"调整界面.json" else "优幕-观看记录-${System.currentTimeMillis()}.json");ok(id,true)}.onFailure{pendingExport=null;resolve(id,JSONObject().put("ok",false).put("error",it.message).toString())}
             }
             "device.openExternal" -> runOnUiThread {
                 runCatching { val uri=Uri.parse(p.getString("url"));require(uri.scheme in listOf("https","http")&&!uri.host.isNullOrBlank());startActivity(Intent(Intent.ACTION_VIEW,uri));ok(id,true) }.onFailure{resolve(id,JSONObject().put("ok",false).put("error","无法打开链接").toString())}
@@ -518,6 +553,12 @@ class MainActivity : ComponentActivity() {
                     contentFrame?.let { ViewCompat.requestApplyInsets(it) }
                 }
                 ok(id, true)
+            }
+            "device.exportModules" -> {
+                ok(id,true);scope.launch { try { val a=p.getJSONArray("ids");val ids=(0 until a.length()).map{a.getString(it)};val bundle=core.modules.exportBundle(ids);val bytes=bundle.bytes;runOnUiThread{try{require(pendingModuleZip==null){"已有导出窗口"};pendingModuleZip=bytes;moduleSavePicker.launch(bundle.fileName)}catch(e:Throwable){pendingModuleZip=null;emit("moduleExported",JSONObject().put("error",e.message?:"导出失败").toString())}} }catch(e:Throwable){emit("moduleExported",JSONObject().put("error",e.message?:"导出失败").toString())} }
+            }
+            "device.importModuleZips", "device.importModuleFolders" -> {
+                ok(id,true);runOnUiThread { try{if(method.endsWith("Folders"))moduleFolderPicker.launch(null)else moduleZipPicker.launch(arrayOf("application/zip","application/x-zip-compressed","application/octet-stream"))}catch(e:Throwable){emit("moduleImported",JSONObject().put("error",e.message?:"选择失败").toString())} }
             }
             "device.pickFile" -> {
                 val accept = p.optString("accept", "*/*")

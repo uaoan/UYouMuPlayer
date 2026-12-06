@@ -8,7 +8,7 @@ mock='('+mock+')()'+r''';(()=>{const old=__bridge.post.bind(__bridge);window.inc
 html=(ROOT/'ui/index.html').read_text().replace('<link rel="stylesheet" href="app.css">','<style>'+(ROOT/'ui/app.css').read_text()+'</style>')
 html=re.sub(r'<script src="([^"]+)"></script>',lambda m:'<script>'+(ROOT/'ui'/m.group(1)).read_text().replace('</script','<\\/script')+'</script>',html)
 # Inline exact local image bytes for browser environment that blocks HTTP navigation. Check actual filenames separately.
-for name,mime in [('sponsor-wechat.png','image/png'),('sponsor-alipay.jpg','image/jpeg')]:
+for name,mime in [('wechat-pay.png','image/png'),('alipay-pay.jpg','image/jpeg')]:
     html=html.replace('"'+name+'"','"data:'+mime+';base64,'+base64.b64encode((ROOT/'ui'/name).read_bytes()).decode()+'"')
 def check(c,label):
     assert c,label

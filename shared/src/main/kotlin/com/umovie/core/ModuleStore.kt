@@ -159,6 +159,72 @@ class ModuleStore(private val store: Store,
         return install(JSONObject(mf), mj)
     }
 
+    data class ExportBundle(val bytes: ByteArray, val fileName: String)
+
+    fun exportZip(ids: List<String>): ByteArray = exportBundle(ids).bytes
+
+    fun exportBundle(ids: List<String>): ExportBundle = synchronized(lock) {
+        require(ids.isNotEmpty() && ids.size <= 500) { "请选择 1–500 个视频源" }
+        val custom = meta().optJSONObject("custom") ?: JSONObject()
+        val entries = ids.distinct().map { id ->
+            val mf = manifest(id) ?: error("模块未安装：$id")
+            require(mf.opt("adult") == false) { "本次导出仅支持明确标注为非限制级的普通影视模块，请重新选择" }
+            val title = custom.optJSONObject(id)?.optString("name").orEmpty()
+                .ifBlank { mf.optString("name", id).ifBlank { id } }
+            Triple(id, mf, title)
+        }
+        val folders = ModuleExportNames.allocate(entries.map { (id, _, title) -> title to id })
+        val out = java.io.ByteArrayOutputStream(); var uncompressed = 0L
+        java.util.zip.ZipOutputStream(out).use { zip ->
+            for ((i, entry) in entries.withIndex()) {
+                val (id, mf, _) = entry
+                val js = mainJs(id) ?: error("缺少规则：$id")
+                val prefix = folders[i] + "/"
+                for ((name, text) in listOf("manifest.json" to mf.toString(2), "main.js" to js)) {
+                    val bytes=text.toByteArray(Charsets.UTF_8);uncompressed+=bytes.size;require(bytes.size<=8*1024*1024&&uncompressed<=64L*1024*1024){"模块文件大小超限"};zip.putNextEntry(java.util.zip.ZipEntry(prefix + name)); zip.write(bytes); zip.closeEntry()
+                    require(out.size() <= MAX_BUNDLE) { "导出模块包超过 32MB" }
+                }
+            }
+        }
+        require(out.size() <= MAX_BUNDLE) { "导出模块包超过 32MB" }
+        ExportBundle(out.toByteArray(), if (folders.size == 1) folders.single() + ".zip" else "优幕-视频源.zip")
+    }
+
+    fun importBundle(bytes: ByteArray): JSONObject {
+        require(bytes.size <= MAX_BUNDLE) { "模块包超过 32MB" }
+        val groups = linkedMapOf<String, MutableMap<String,String>>()
+        var total = 0L; var count = 0
+        ZipInputStream(bytes.inputStream()).use { zip ->
+            while (true) {
+                val e = zip.nextEntry ?: break
+                require(++count <= 2000) { "ZIP 条目过多" }
+                val path = e.name.replace('\\', '/')
+                require(!path.startsWith('/') && path.split('/').none { it == ".." || it == "." }) { "ZIP 路径无效" }
+                val name = path.substringAfterLast('/')
+                val out = java.io.ByteArrayOutputStream(); val buf = ByteArray(8192)
+                while (true) {
+                    val n = zip.read(buf); if (n < 0) break
+                    total += n; require(total <= 64L*1024*1024 && out.size()+n <= 8*1024*1024) { "解压大小超限" }
+                    out.write(buf,0,n)
+                }
+                if (e.isDirectory || name !in listOf("manifest.json","main.js")) continue
+                val group = groups.getOrPut(path.substringBeforeLast('/', "")) { linkedMapOf() }
+                require(group.put(name, out.toString("UTF-8")) == null) { "重复模块文件：$path" }
+            }
+        }
+        require(groups.isNotEmpty() && groups.size <= 500) { "没有有效模块或模块过多" }
+        val parsed = groups.map { (path, pair) ->
+            require(pair.size == 2) { "模块缺少 manifest.json 或 main.js：$path" }
+            JSONObject(pair.getValue("manifest.json")) to pair.getValue("main.js")
+        }
+        require(parsed.map { it.first.optString("id") }.distinct().size == parsed.size) { "模块 ID 重复" }
+        val installed = JSONArray(); val failed = JSONArray()
+        for ((mf, js) in parsed) try { installed.put(install(mf, js)) } catch(e:Exception) {
+            failed.put(JSONObject().put("id",mf.optString("id")).put("error",e.message ?: "安装失败"))
+        }
+        return JSONObject().put("installed", installed).put("failed", failed)
+    }
+
     fun installUrl(rawUrl: String): JSONObject {
         var url = rawUrl.trim()
         if (url.isEmpty()) throw IllegalArgumentException("地址为空")
@@ -230,13 +296,25 @@ class ModuleStore(private val store: Store,
         sessionIndexAt = 0L
         indexWarnings = emptyList()
         var lastError: Exception? = null
-        for (url in indexUrls) {
+        for (url in indexUrls.flatMap { listOf(ModuleFilePolicy.freshUrl(it,java.util.UUID.randomUUID().toString()), it) }.distinct()) {
             try {
-                val response = Http.request("GET", ModuleFilePolicy.freshUrl(url,java.util.UUID.randomUUID().toString()), freshHeaders, null, 20000, true, 4L * 1024 * 1024)
+                val response = Http.request("GET", url, freshHeaders, null, 20000, true, 4L * 1024 * 1024)
                 require(response.status in 200..299) { "HTTP ${response.status}" }
-                val o = JSONObject(response.body.toString(Charsets.UTF_8).removePrefix("\uFEFF"))
-                require(o.optInt("format", 1) == 1) { "不支持的仓库索引格式" }
-                val data = o.optJSONArray("modules") ?: error("索引缺少 modules 数组")
+                val raw = response.body.toString(Charsets.UTF_8).trim().removePrefix("\uFEFF").trim()
+                val data = try {
+                    if (raw.startsWith("[")) JSONArray(raw) else {
+                        val o = JSONObject(raw)
+                        require(o.optInt("format", 1) == 1) { "不支持的仓库索引格式" }
+                        o.optJSONArray("modules") ?: error("索引缺少 modules 数组")
+                    }
+                } catch (e: org.json.JSONException) {
+                    // Keep strict parsing and the last successful-index policy unchanged.
+                    // Report response metadata rather than displaying potentially sensitive index text.
+                    val contentType = response.headers.entries.firstOrNull { it.key.equals("Content-Type", true) }
+                        ?.value?.firstOrNull()?.take(80) ?: "unknown"
+                    val parseLocation = Regex("(?:at|character|line)\\s+\\d+").findAll(e.message.orEmpty()).map { it.value }.take(3).joinToString(", ")
+                    throw IllegalStateException("仓库索引 JSON 格式无效（HTTP ${response.status}，${response.body.size} 字节，$contentType${if (parseLocation.isNotEmpty()) "，$parseLocation" else ""}）。请检查服务器返回的完整、标准 JSON 文件。", e)
+                }
                 require(data.length() <= 10000) { "索引条目过多" }
                 val candidates = (0 until data.length()).map { i ->
                     val item = data.optJSONObject(i)
@@ -417,6 +495,7 @@ class ModuleStore(private val store: Store,
     }
 
     companion object {
+        const val MAX_BUNDLE = 32*1024*1024
         fun compareVersions(a: String, b: String): Int = ModuleFilePolicy.compareVersions(a,b)
     }
 }

@@ -48,3 +48,11 @@ tasks.register<JavaExec>("watchTogetherIntegration") {
     classpath = sourceSets["test"].runtimeClasspath
     mainClass.set("com.umovie.core.WatchTogetherIntegrationKt")
 }
+
+ tasks.register<JavaExec>("moduleBundleIntegration") {
+    group = "verification"
+    description = "ZIP module bundle round-trip integration test"
+    dependsOn("testClasses")
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("com.umovie.core.ModuleBundleIntegrationKt")
+}

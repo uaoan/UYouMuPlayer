@@ -12,7 +12,7 @@ import java.util.concurrent.TimeUnit
 /** User-initiated, short-lived LAN transfer. The listener is only active while the transfer UI is open.
  * UDP is discovery only; native TCP carries encrypted frames (not a general HTTP/JS bridge).
  * No automatic acceptance; both users verify the same code before any media or viewing records leave the device. */
-internal class LanTransfer(private val store:Store,private val downloads:DownloadCenter,platform:String,private val discoveryPort:Int=DISCOVERY_PORT,private val watchOnly:Boolean=false,private val watchProxy:ProxyServer?=null):AutoCloseable {
+internal class LanTransfer(private val store:Store,private val downloads:DownloadCenter,platform:String,private val discoveryPort:Int=DISCOVERY_PORT,private val watchOnly:Boolean=false,private val watchProxy:ProxyServer?=null,private val moduleStore:ModuleStore?=null):AutoCloseable {
     companion object {const val DISCOVERY_PORT=39452;private const val MAX_CACHE=1024L*1024*1024*1024;private const val MAX_COVER=8L*1024*1024;private const val MAGIC="YouMu-LAN-2"}
     private val magic=if(watchOnly) "YouMu-WATCH-1" else MAGIC
     private val deviceId=UUID.randomUUID().toString();private val deviceName="优幕 · ${if(platform=="android")"Android" else "Windows"} · ${deviceId.take(4)}"
@@ -73,11 +73,11 @@ internal class LanTransfer(private val store:Store,private val downloads:Downloa
     }
     fun send(p:JSONObject):JSONObject{
         start();val peer=peers[p.getString("peer")]?.takeIf{System.currentTimeMillis()-it.time<30_000}?:error("请重新搜索设备")
-        val kind=p.getString("kind");require(if(watchOnly)kind=="watch" else kind in listOf("viewing","cache","layout"));val migrate=kind=="cache"&&p.optBoolean("migrate")
+        val kind=p.getString("kind");require(if(watchOnly)kind=="watch" else kind in listOf("viewing","cache","layout","modules"));val migrate=kind=="cache"&&p.optBoolean("migrate")
         val ids=p.optJSONArray("ids")?.let{a->(0 until a.length()).map{a.getString(it)}}?:emptyList()
         val entries=if(kind=="cache")downloads.lanSnapshot(ids)else emptyList()
-        val data=when(kind){"viewing"->store.exportViewingData().toString().toByteArray(Charsets.UTF_8);"layout"->store.exportLayout().toString().toByteArray(Charsets.UTF_8);else->ByteArray(0)}
-        require(data.size<=AppTransfer.MAX_BACKUP){"备份超过 8 MB"}
+        val data=when(kind){"viewing"->store.exportViewingData().toString().toByteArray(Charsets.UTF_8);"layout"->store.exportLayout().toString().toByteArray(Charsets.UTF_8);"modules"->requireNotNull(moduleStore).exportZip(ids);else->ByteArray(0)}
+        require(data.size<=(if(kind=="modules")ModuleStore.MAX_BUNDLE else AppTransfer.MAX_BACKUP)){"传输数据超过大小限制"}
         val socket=Socket();val j=claim(socket,"send")?:run{socket.close();error("已有传输正在进行")};j.set("peer" to peer.name,"kind" to kind,"migrate" to migrate)
         thread("youmu-lan-send"){run(j){socket.connect(InetSocketAddress(peer.address,peer.port),5000);if(kind=="watch")watchSend(j)else transmit(j,kind,entries,data,ids,migrate)}}
         return status()
@@ -200,7 +200,7 @@ internal class LanTransfer(private val store:Store,private val downloads:Downloa
     }
     private fun receive(j:Job){
         val c=channel(j,false);val offer=JSONObject(c.text());require(offer.optString("magic")==magic)
-        val kind=offer.getString("kind");if(watchOnly){require(kind=="watch");j.set("kind" to kind,"peer" to offer.optString("name").take(80));approve(j,c);require(c.text()=="approved");c.text("approved");watchLoop(j,c);return};val count=offer.optInt("count");val initial=offer.getLong("bytes");require(kind in listOf("viewing","cache","layout")&&initial>0&&if(kind!="cache")count==0&&initial<=(if(kind=="layout")1024L*1024 else AppTransfer.MAX_BACKUP.toLong()) else count in 1..5000&&initial<=MAX_CACHE){"传输类型或大小不受支持"}
+        val kind=offer.getString("kind");if(watchOnly){require(kind=="watch");j.set("kind" to kind,"peer" to offer.optString("name").take(80));approve(j,c);require(c.text()=="approved");c.text("approved");watchLoop(j,c);return};val count=offer.optInt("count");val initial=offer.getLong("bytes");require(kind in listOf("viewing","cache","layout","modules")&&initial>0&&if(kind!="cache")count==0&&initial<=(if(kind=="layout")1024L*1024 else if(kind=="modules")ModuleStore.MAX_BUNDLE.toLong() else AppTransfer.MAX_BACKUP.toLong()) else count in 1..5000&&initial<=MAX_CACHE){"传输类型或大小不受支持"}
         j.set("kind" to kind,"peer" to offer.optString("name").take(80),"bytes" to initial,"count" to count,"migrate" to offer.optBoolean("migrate"))
         approve(j,c);require(c.text()=="approved"){"发送方取消配对"};c.text("approved");j.set("phase" to "preparing","received" to 0L)
         var ready=c.text();var prep=0;while(ready=="prepare"){require(++prep<=count);ready=c.text()};require(ready.startsWith("ready:"));val total=ready.substringAfter(':').toLong();require(total>=initial&&total<=MAX_CACHE&&total-initial<=count*MAX_COVER){"传输大小不符"}
@@ -209,7 +209,7 @@ internal class LanTransfer(private val store:Store,private val downloads:Downloa
         val stage=store.file("lan-receive/${j.id}");try{
             if(kind!="cache"){
                 val output=ByteArrayOutputStream(total.toInt());j.flow.receive(c,output,total,::progress);require(c.text()=="finish")
-                j.flow.check();j.set("phase" to "committing");if(kind=="layout")store.importLayout(output.toString("UTF-8"))else store.importViewingData(output.toString("UTF-8"),j.replace)
+                j.flow.check();j.set("phase" to "committing");when(kind){"layout"->store.importLayout(output.toString("UTF-8"));"modules"->{val result=requireNotNull(moduleStore).importBundle(output.toByteArray());require(result.getJSONArray("failed").length()==0){"部分模块安装失败："+result.getJSONArray("failed").toString()}};else->store.importViewingData(output.toString("UTF-8"),j.replace)}
             }else{
                 stage.mkdirs();require(stage.usableSpace>=total){"接收端存储空间不足"};val entries=ArrayList<DownloadCenter.LanEntry>()
                 for(i in 0 until count){val meta=JSONObject(c.text());val n=c.text().toInt();require(n in 1..30004);val dir=File(stage,i.toString()).apply{mkdirs()};val names=HashSet<String>()
