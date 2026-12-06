@@ -43,21 +43,26 @@
 
 | 首页 · 分类海报墙 | 影视详情 · 续播/收藏/缓存 |
 | :---: | :---: |
-| ![Windows 首页](screenshots/desktop-home.png) | ![Windows 详情](screenshots/desktop-detail.png) |
+| ![Windows 首页](images/windows/01.png) | ![Windows 详情](images/windows/03.png) |
 
 | 播放器 · 侧栏选集 | 播放历史 |
 | :---: | :---: |
-| ![Windows 播放器](screenshots/desktop-player.png) | ![Windows 播放历史](screenshots/desktop-history.png) |
+| ![Windows 播放器](images/windows/04.png) | ![Windows 播放历史](images/windows/05.png) |
 
-| 设置中心 | 下载管理 · 本地媒体库 |
+| 搜索中心 | 软件设置 |
 | :---: | :---: |
-| ![Windows 设置](screenshots/desktop-settings.png) | ![Windows 下载管理](screenshots/desktop-downloads.png) |
+| ![Windows 搜索](images/windows/02.png) | ![Windows 软件设置](images/windows/07.png) |
+
+| 一起看 | 
+| :---: | :---: |
+| ![Windows 一起看](images/windows/06.png) | 
+
 
 ### Android 移动端
 
 | 首页 | 播放页 | 播放历史 | 我的收藏 | 设置 |
 | :---: | :---: | :---: | :---: | :---: |
-| ![Android 首页](screenshots/android-home.jpg) | ![Android 播放页](screenshots/android-player.jpg) | ![Android 历史](screenshots/android-history.jpg) | ![Android 收藏](screenshots/android-favorites.jpg) | ![Android 设置](screenshots/android-settings.jpg) |
+| ![Android 首页](images/android/01.jpg) | ![Android 播放页](images/android/04.jpg) | ![Android 历史](images/android/05.jpg) | ![Android 搜索](images/android/02.jpg) | ![Android 设置](images/android/07.jpg) |![Android 详情](images/android/03.jpg) | ![Android 下载中心](images/android/06.jpg) |
 
 ## 功能特性
 
