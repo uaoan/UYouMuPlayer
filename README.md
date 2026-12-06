@@ -60,7 +60,7 @@
 ### Android 移动端
 
 | 首页 | 播放页 | 播放历史 | 搜索 | 设置 | 详情 | 下载中心 |
-| :---: | :---: | :---: | :---: | :---: |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | ![Android 首页](images/android/01.jpg) | ![Android 播放页](images/android/04.jpg) | ![Android 历史](images/android/05.jpg) | ![Android 搜索](images/android/02.jpg) | ![Android 设置](images/android/07.jpg) |![Android 详情](images/android/03.jpg) | ![Android 下载中心](images/android/06.jpg) |
 
 ## 功能特性
