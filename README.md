@@ -49,13 +49,11 @@
 | :---: | :---: |
 | ![Windows 播放器](images/windows/04.png) | ![Windows 播放历史](images/windows/05.png) |
 
-| 搜索中心 | 软件设置 |
+| 搜索中心 | 软件设置 |一起看 | 
 | :---: | :---: |
-| ![Windows 搜索](images/windows/02.png) | ![Windows 软件设置](images/windows/07.png) |
+| ![Windows 搜索](images/windows/02.png) | ![Windows 软件设置](images/windows/07.png) | ![Windows 一起看](images/windows/06.png) | 
 
-| 一起看 | 
-| :---: | :---: |
-| ![Windows 一起看](images/windows/06.png) | 
+
 
 
 ### Android 移动端
