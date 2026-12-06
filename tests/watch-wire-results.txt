@@ -1,0 +1,1 @@
+PASS actual TCP ECDH pairing code and AES-GCM bidirectional playback/route frames

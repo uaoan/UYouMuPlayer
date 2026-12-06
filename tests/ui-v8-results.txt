@@ -1,0 +1,26 @@
+PASS windows about version
+PASS windows no inline payment images
+PASS windows WeChat default, real image decoded
+PASS windows Alipay tab, real image decoded
+PASS windows real drag moves indicator
+PASS windows no accidental click from drag
+PASS windows tap still opens room
+PASS windows local completed cache advertises cache ID
+PASS windows remote cache uses local proxy without online plugin
+PASS windows original remote episode index retained
+PASS windows remote cache progress speed volume synchronize
+PASS windows switches from remote cache to online same drama
+PASS windows no uncaught JS errors []
+PASS android about version
+PASS android no inline payment images
+PASS android WeChat default, real image decoded
+PASS android Alipay tab, real image decoded
+PASS android real drag moves indicator
+PASS android no accidental click from drag
+PASS android tap still opens room
+PASS android local completed cache advertises cache ID
+PASS android remote cache uses local proxy without online plugin
+PASS android original remote episode index retained
+PASS android remote cache progress speed volume synchronize
+PASS android switches from remote cache to online same drama
+PASS android no uncaught JS errors []

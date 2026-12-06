@@ -33,7 +33,7 @@ Pages.player = function (root, params) {
 
 Player.mount = function (root, params) {
   var st = {
-    source: params.source, sessionId:Date.now()+":"+Math.random(),
+    source: params.source, watchRemote:!!params.watchMedia, sessionId:Date.now()+":"+Math.random(),
     drama: params.drama || {},
     chapters: params.chapters || [],
     index: params.index || 0,
@@ -45,7 +45,7 @@ Player.mount = function (root, params) {
     brightness: 0.6, volume: 1,
     timerEnd: 0, timerTotal: 0, timerLabel: "", stopAfterEpisode: false,
     resumeApplied: false, outroHandled: false,
-    aspect: Settings.get("aspect", "contain"),
+    aspect: Settings.get("aspect", "contain"), zoom:1, zoomX:0, zoomY:0,
     gl: null, hls: null, saveTick: 0, histTick: 0, requestId: 0, attachId: 0, mediaReady: false, waitingLogin: false
   };
   this.st = st;
@@ -70,7 +70,7 @@ Player.mount = function (root, params) {
     '<button class="icon-btn" id="p-back">' + icon("back") + "</button>" +
     '<div class="p-title" id="p-title"></div>' +
     '<button class="icon-btn" id="p-timer">' + icon("timer") + '</button><span class="timer-badge" id="timer-badge"></span>' +
-    '<button class="icon-btn cast-trigger" id="p-cast" aria-label="DLNA 投屏">'+icon("monitor")+'</button><button class="icon-btn" id="p-fav" aria-label="收藏">' + icon("heartO") + '</button><button class="icon-btn" id="p-cache" aria-label="缓存">' + icon("grid") + '</button><button class="icon-btn" id="p-more">' + icon("more") + "</button></div>" +
+    '<button class="icon-btn cast-trigger" id="p-cast" aria-label="DLNA 投屏">'+icon("monitor")+'</button><button class="icon-btn" id="p-fav" aria-label="收藏">' + icon("heartO") + '</button><button class="icon-btn" id="p-cache" aria-label="缓存">' + icon("grid") + '</button><button class="icon-btn" id="p-watch" aria-label="一起看" title="一起看">' + icon("people") + '</button><button class="icon-btn" id="p-more">' + icon("more") + "</button></div>" +
     '<div class="p-bottom">' +
     '<div class="p-progress"><span class="p-time" id="t-cur">00:00</span>' +
     '<div class="p-bar" id="bar"><div class="track"><div class="buffered" id="buf"></div><div class="played" id="played"></div></div>' +
@@ -106,17 +106,28 @@ Player.mount = function (root, params) {
   var $ = function (id) { return root.querySelector("#" + id); };
   var video = $("pv"), stage = $("stage"), wrap = $("wrap"), gesture = $("gesture");
   var ppage = $("ppage");
-  if(desktop){var control=stage.querySelector(".p-controls"),anchor=$("c-fs");["p-timer","timer-badge","p-cast","p-fav","p-cache","p-more"].forEach(function(id){control.insertBefore($(id),anchor);});var volumeBtn=el('<button class="icon-btn" id="c-volume" aria-label="音量（滚轮或点击调节）">'+icon("volume")+'</button>');control.insertBefore(volumeBtn,anchor);}
+  var ambient=el('<canvas class="safe-fit-ambient" width="64" height="36" aria-hidden="true"></canvas>');wrap.prepend(ambient);
+  var ambientTick=setInterval(function(){var on=st.aspect==="safeFit"&&!native;ambient.hidden=!on;if(!on||st.transitioning||!video.videoWidth||video.readyState<2)return;try{var a=ambient.getContext("2d"),r=Math.max(64/video.videoWidth,36/video.videoHeight),w=video.videoWidth*r,h=video.videoHeight*r;a.drawImage(video,(64-w)/2,(36-h)/2,w,h);}catch(_){}},250);
+  var clock=el('<span class="player-clock" hidden></span>');$("c-next").after(clock);
+  var fixedProgress=el('<div class="fixed-player-progress" hidden><i></i></div>');stage.appendChild(fixedProgress);
+  var resetZoom=el('<button class="p-text-btn reset-screen" aria-label="还原屏幕" hidden>'+icon("refresh")+'<span>还原屏幕</span></button>');$("c-fs").before(resetZoom);
+  function refreshExtras(){clock.hidden=!(st.fs&&Settings.get("fullscreenClock",false));if(!clock.hidden){var time=new Date().toLocaleTimeString("zh-CN",{hour12:false,hour:"2-digit",minute:"2-digit",second:"2-digit"});if(clock.textContent!==time)clock.textContent=time;}fixedProgress.hidden=!Settings.get("fixedProgress",false);resetZoom.hidden=st.zoom===1&&st.zoomX===0&&st.zoomY===0;}
+  var clockTick=setInterval(refreshExtras,1000);refreshExtras();
+  function resetScreen(){st.zoom=1;st.zoomX=st.zoomY=0;resizeCanvases();refreshExtras();}
+  resetZoom.onclick=resetScreen;
+  function orientFullscreen(){if(!st.fs)return;var auto=Settings.get("autoVideoOrientation",false),valid=video.videoWidth>0&&video.videoHeight>0&&!st.transitioning;var mode=auto?(valid?(video.videoHeight>video.videoWidth?"portrait":"landscape"):(st.orientation||(!desktop&&innerHeight>innerWidth?"portrait":"landscape"))):"landscape";var portrait=mode==="portrait";if(st.orientation!==mode){st.orientation=mode;if(!desktop)call("device.orientation",{mode:mode}).catch(function(){});}ppage.classList.toggle("fs-vertical",portrait);}
+
+  if(desktop){var control=stage.querySelector(".p-controls"),anchor=$("c-fs");["p-timer","timer-badge","p-cast","p-fav","p-cache","p-watch","p-more"].forEach(function(id){control.insertBefore($(id),anchor);});var volumeBtn=el('<button class="icon-btn" id="c-volume" aria-label="音量（滚轮或点击调节）">'+icon("volume")+'</button>');control.insertBefore(volumeBtn,anchor);}
 
   function openCast(){Cast.open({source:st.source,drama:st.drama,chapters:st.chapters,index:st.index,media:st.variants[st.lineIndex]||st.media,cached:!!params.cached,pauseLocal:function(){if(!st.destroyed)video.pause();}});}
-  $("p-cast").onclick=openCast;
-  var titleActions=$("title-actions");[["p-fav","收藏"],["p-cast","投屏"],["p-cache","缓存"]].forEach(function(a){var b=el('<button class="title-action" data-control="'+a[0]+'">'+$(a[0]).innerHTML+'<span>'+a[1]+'</span></button>');b.hidden=a[0]==="p-cache"&&!!params.cached;b.onclick=function(){window.PlayerMenuAnchor=b;$(a[0]).click();};titleActions.appendChild(b);});
+  $("p-cast").onclick=openCast;$("p-watch").onclick=function(){if(window.WatchTogether)WatchTogether.open();};
+  var titleActions=$("title-actions");[["p-fav","收藏"],["p-cast","投屏"],["p-cache","缓存"],["p-watch","一起看"]].forEach(function(a){var b=el('<button class="title-action" data-control="'+a[0]+'">'+$(a[0]).innerHTML+'<span>'+a[1]+'</span></button>');b.hidden=(a[0]==="p-cache"&&!!params.cached)||((a[0]==="p-cache"||a[0]==="p-cast")&&!!params.watchMedia);b.onclick=function(){window.PlayerMenuAnchor=b;$(a[0]).click();};titleActions.appendChild(b);});
   // Keep the HTML controls and timing engine shared; native playback only replaces the decoded media surface.
   var native = false, nativeState = {}, nativeGeneration = 0, nativeLayoutTimer = 0, audioGraph = null;
   var htmlPlay = video.play.bind(video), htmlPause = video.pause.bind(video), htmlLoad = video.load.bind(video);
   function nativeCommand(action, args) { return call("device.nativePlayback", Object.assign({action:action}, args||{})); }
   function sendNative(action,args) { return nativeCommand(action,args).catch(function(e){if(!st.destroyed) toast(e.message);}); }
-  function nativeRect() { var r=video.getBoundingClientRect(); return {x:r.left,y:r.top,w:r.width,h:r.height,viewport:window.innerWidth}; }
+  function nativeRect() { var b=stage.getBoundingClientRect(),w=video.offsetWidth,h=video.offsetHeight;return {x:b.left+(b.width-w)/2,y:b.top+(b.height-h)/2,w:w,h:h,viewport:window.innerWidth,clipX:b.left,clipY:b.top,clipW:b.width,clipH:b.height,zoom:st.zoom,zoomX:st.zoomX,zoomY:st.zoomY}; }
   function closeNative() {
     if (!native) return;
     native=false; nativeGeneration++; nativeState={};
@@ -152,7 +163,7 @@ Player.mount = function (root, params) {
     if(d.state!==old.state){if(d.state===2)video.dispatchEvent(new Event("waiting"));if(d.state===3)video.dispatchEvent(new Event("canplay"));if(d.state===4)video.dispatchEvent(new Event("ended"));}
     if(d.paused!==old.paused)video.dispatchEvent(new Event(d.paused?"pause":"play"));
     if(d.playing&&!old.playing)video.dispatchEvent(new Event("playing"));
-    if(d.width!==old.width||d.height!==old.height)resizeCanvases();
+    if(d.width!==old.width||d.height!==old.height){orientFullscreen();resizeCanvases();}
     video.dispatchEvent(new Event("timeupdate"));video.dispatchEvent(new Event("progress"));
     if(typeof preview!=="undefined"&&!preview.hidden&&!preview.classList.contains("has-frame")&&!dragging&&!g.down&&!previewNativePending&&d.state===3&&Math.abs(d.position-previewTarget)<0.8){
       previewNativePending=true;var requested=previewTarget,gen=nativeGeneration;
@@ -244,17 +255,21 @@ Player.mount = function (root, params) {
     var w = stage.clientWidth, h = stage.clientHeight;
     if (!w || !h) return;
     var vw = w, vh = h, ratio = st.aspect === "169" ? 16/9 : st.aspect === "43" ? 4/3 : (video.videoWidth && video.videoHeight ? video.videoWidth/video.videoHeight : 16/9);
-    if (st.aspect !== "fill") {
+    if(st.aspect === "safeFit") {
+      // Preserve the source aspect ratio and all subtitle pixels. Fill unused space with ambient background, not stretching.
+      vh=Math.min(h,w/ratio);vw=vh*ratio;
+    } else if (st.aspect !== "fill") {
       var cover = st.aspect === "cover";
       if ((w/h > ratio) !== cover) vw = h*ratio; else vh = w/ratio;
     }
     video.style.width = Math.round(vw)+"px"; video.style.height = Math.round(vh)+"px";
-    video.style.objectFit = "fill";
-    [$("gl-canvas"),$("soft-canvas")].forEach(function(cv){cv.style.width=video.style.width;cv.style.height=video.style.height;cv.style.left=Math.round((w-vw)/2)+"px";cv.style.top=Math.round((h-vh)/2)+"px";cv.style.right="auto";cv.style.bottom="auto";});
+    video.style.objectFit = st.aspect === "safeFit" ? "contain" : "fill";
+    var transform="translate("+st.zoomX+"px,"+st.zoomY+"px) scale("+st.zoom+")";video.style.transform=transform;
+    [$("gl-canvas"),$("soft-canvas")].forEach(function(cv){cv.style.width=video.style.width;cv.style.height=video.style.height;cv.style.left=Math.round((w-vw)/2)+"px";cv.style.top=Math.round((h-vh)/2)+"px";cv.style.right="auto";cv.style.bottom="auto";cv.style.transform=transform;});
     var dpr = Math.min(window.devicePixelRatio || 1, 2);
     dm.resize(w, h, dpr);
     if (st.gl) st.gl.resize(vw, vh, Math.min(dpr, 2));
-    if(native){clearTimeout(nativeLayoutTimer);nativeLayoutTimer=setTimeout(function(){if(native&&!st.destroyed)sendNative("layout",nativeRect());},50);}
+    if(native&&!nativeLayoutTimer){nativeLayoutTimer=setTimeout(function(){nativeLayoutTimer=0;if(native&&!st.destroyed)sendNative("layout",nativeRect());},16);}
   }
   window.addEventListener("resize", resizeCanvases);
   var sizeObserver=typeof ResizeObserver!=="undefined"?new ResizeObserver(function(){if(!st.destroyed)resizeCanvases();}):null;
@@ -278,6 +293,7 @@ Player.mount = function (root, params) {
   function flushBrightness(){clearTimeout(brightnessSend);brightnessSend=0;brightThrottle=Date.now();call("device.brightness",{value:st.brightness}).catch(function(){});}
 
   function setVolume(v, showPill, anchor) {
+    if(window.WatchTogether)WatchTogether.localAction();
     v = Math.max(0, Math.min(1, v));
     st.volume = v;
     if (desktop) {if(native)sendNative("volume",{value:v});else video.volume = v;}
@@ -287,6 +303,7 @@ Player.mount = function (root, params) {
     if(showPill)showLevel("volume",v,anchor);
   }
   function setBrightness(v, showPill) {
+    if(window.WatchTogether)WatchTogether.localAction();
     v = Math.max(0.02, Math.min(1, v));
     st.brightness = v;
     if(desktop)dim.style.opacity=String((1-v)*.85);
@@ -327,6 +344,7 @@ Player.mount = function (root, params) {
   }
   if(desktop){var vol=$("c-volume");vol.onclick=function(){var b=el('<div class="volume-menu"><div class="ps-label">音量 <span class="val">'+Math.round(st.volume*100)+'%</span></div><input type="range" min="0" max="100" value="'+Math.round(st.volume*100)+'"></div>');var i=b.querySelector("input");i.oninput=function(){setVolume(Number(i.value)/100,false);b.querySelector(".val").textContent=i.value+"%";};sheet({title:"音量",body:b,anchor:vol});};vol.addEventListener("wheel",function(e){e.preventDefault();e.stopPropagation();showUI();setVolume(st.volume+(e.deltaY<0?.05:-.05),true,vol);},{passive:false});}
   function togglePlay() {
+    if(window.WatchTogether)WatchTogether.localAction();
     if (video.paused) video.play().catch(function () {});
     else video.pause();
   }
@@ -363,7 +381,8 @@ Player.mount = function (root, params) {
   }
   function renderProgress() {
     var d = video.duration || 0, c = video.currentTime || 0;
-    var pct = d > 0 ? (c / d) * 100 : 0;
+    var pct = d > 0 ? Math.max(0,Math.min(100,(c / d) * 100)) : 0;
+    fixedProgress.firstChild.style.width=pct+"%";
     $("played").style.width = pct + "%";
     $("handle").style.left = pct + "%";
     $("t-cur").textContent = fmtTime(c);
@@ -396,7 +415,7 @@ Player.mount = function (root, params) {
     dragging = false;
     bar.classList.remove("dragging");
     var p = barPos(e);
-    if (video.duration) {showPreview(p*video.duration);video.currentTime = p * video.duration;}
+    if (video.duration) {if(window.WatchTogether)WatchTogether.localAction();showPreview(p*video.duration);video.currentTime = p * video.duration;}
     dm.seek(video.currentTime);
     showUI();
   });
@@ -428,6 +447,7 @@ Player.mount = function (root, params) {
     return x < w * 0.35 ? "left" : x > w * 0.65 ? "right" : "center";
   }
   function doubleSeek(dir) {
+    if(window.WatchTogether)WatchTogether.localAction();
     var t = Math.max(0, Math.min((video.duration || 0) - 0.5, video.currentTime + dir * 10));
     showPreview(t);video.currentTime = t;
     dm.seek(t);
@@ -486,6 +506,7 @@ Player.mount = function (root, params) {
     var wasBoost = st.boosted;
     boostOff();
     if (g.mode === "seek") {
+      if(window.WatchTogether)WatchTogether.localAction();
       video.currentTime = g.target;
       dm.seek(g.target);
       setTimeout(function(){$("pill-seek").classList.remove("show");},400);
@@ -517,11 +538,15 @@ Player.mount = function (root, params) {
   gesture.addEventListener("pointercancel",function(e){if(usePointer(e))cancelGesture(e);});
   gesture.addEventListener("lostpointercapture",function(e){if(usePointer(e))cancelGesture(e);});
   // Android touch input uses the same gesture state machine even if PointerEvent capture is cancelled by WebView.
-  var touchId=null;
+  var touchId=null,pinch=null,pinchConsumed=false;
+  st.cancelTouchGesture=function(){if(touchId!==null)cancelGesture({pointerId:touchId});touchId=null;pinch=null;pinchConsumed=false;clearTimeout(g.tapTimer);};
+  function pinchDistance(e){var a=e.touches[0],b=e.touches[1];return {d:Math.max(1,Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY)),x:(a.clientX+b.clientX)/2,y:(a.clientY+b.clientY)/2};}
+  function beginPinch(e){if(st.locked||e.touches.length<2)return;clearTimeout(g.tapTimer);if(touchId!==null)cancelGesture({pointerId:touchId});touchId=null;pinchConsumed=true;var m=pinchDistance(e);pinch={d:m.d,x:m.x,y:m.y,z:st.zoom,tx:st.zoomX,ty:st.zoomY};}
+  function movePinch(e){if(!pinch)beginPinch(e);if(!pinch)return;var m=pinchDistance(e),b=stage.getBoundingClientRect();st.zoom=Math.max(.25,Math.min(12,pinch.z*m.d/pinch.d));var factor=st.zoom/pinch.z,cx=b.left+b.width/2,cy=b.top+b.height/2;st.zoomX=Math.max(-b.width*st.zoom,Math.min(b.width*st.zoom,m.x-cx-(pinch.x-cx-pinch.tx)*factor));st.zoomY=Math.max(-b.height*st.zoom,Math.min(b.height*st.zoom,m.y-cy-(pinch.y-cy-pinch.ty)*factor));resizeCanvases();refreshExtras();showUI();}
   function touchPoint(t){return {pointerId:t.identifier,clientX:t.clientX,clientY:t.clientY,button:0};}
-  gesture.addEventListener("touchstart",function(e){if(desktop)return;e.preventDefault();if(touchId!==null)return;var t=e.changedTouches[0];if(!t)return;touchId=t.identifier;gestureDown(touchPoint(t));},{passive:false});
-  gesture.addEventListener("touchmove",function(e){if(desktop||touchId===null)return;e.preventDefault();Array.from(e.changedTouches).forEach(function(t){if(t.identifier===touchId)gestureMove(touchPoint(t));});},{passive:false});
-  function touchFinish(e,cancel){if(desktop||touchId===null)return;e.preventDefault();Array.from(e.changedTouches).forEach(function(t){if(t.identifier!==touchId)return;touchId=null;(cancel?cancelGesture:gestureEnd)(touchPoint(t));});}
+  gesture.addEventListener("touchstart",function(e){if(desktop)return;e.preventDefault();if(e.touches.length>=2){beginPinch(e);return;}if(pinchConsumed||touchId!==null)return;var t=e.changedTouches[0];if(!t)return;touchId=t.identifier;gestureDown(touchPoint(t));},{passive:false});
+  gesture.addEventListener("touchmove",function(e){if(desktop)return;e.preventDefault();if(e.touches.length>=2){movePinch(e);return;}if(pinchConsumed||touchId===null)return;Array.from(e.changedTouches).forEach(function(t){if(t.identifier===touchId)gestureMove(touchPoint(t));});},{passive:false});
+  function touchFinish(e,cancel){if(desktop)return;if(pinchConsumed){e.preventDefault();if(e.touches.length<2)pinch=null;if(!e.touches.length||cancel){pinchConsumed=false;showUI();}return;}if(touchId===null)return;e.preventDefault();Array.from(e.changedTouches).forEach(function(t){if(t.identifier!==touchId)return;touchId=null;(cancel?cancelGesture:gestureEnd)(touchPoint(t));});}
   gesture.addEventListener("touchend",function(e){touchFinish(e,false);},{passive:false});gesture.addEventListener("touchcancel",function(e){touchFinish(e,true);},{passive:false});
   stage.addEventListener("wheel", function (e) {
     if (!desktop) return;
@@ -545,6 +570,7 @@ Player.mount = function (root, params) {
     $("c-speed").textContent = st.speed === 1 ? "倍速" : st.speed + "x";
   }
   function setSpeed(v) {
+    if(window.WatchTogether)WatchTogether.localAction();
     st.speed = v;
     if (!st.boosted) video.playbackRate = v;
     Settings.set("defaultSpeed", v);
@@ -564,7 +590,7 @@ Player.mount = function (root, params) {
   /* ---------- aspect ---------- */
   $("c-ep").onclick = function () { openEpSheet(); };
   function aspectSheet() {
-    var opts = [["contain", "适应"], ["cover", "填充裁剪"], ["fill", "拉伸"], ["169", "16:9"], ["43", "4:3"]];
+    var opts = [["contain", "适应"], ["safeFit", "完美适配"], ["cover", "填充裁剪"], ["fill", "拉伸"], ["169", "16:9"], ["43", "4:3"]];
     var body = el('<div class="chips"></div>');
     opts.forEach(function (o) {
       var c = el('<button class="chip' + (o[0] === st.aspect ? " active" : "") + '">' + o[1] + "</button>");
@@ -628,9 +654,12 @@ Player.mount = function (root, params) {
   if (defTimer > 0) setTimer(defTimer);
 
   /* ---------- skip intro/outro ---------- */
+  function skipKey(kind){var id=String(st.drama.sourceId||st.drama.id||st.drama.title||st.drama.name||"");if(id.startsWith(st.source+":"))id=id.slice(st.source.length+1);return "skip-v7:"+encodeURIComponent(String(st.source))+":"+encodeURIComponent(id)+":"+kind;}
   function skipCfg(kind) {
-    var per = Settings.get("skip:" + st.drama.id + ":" + kind, null);
-    return per != null ? per : Settings.get(kind === "intro" ? "skipIntro" : "skipOutro", 0);
+    var key=skipKey(kind);
+    var per=Settings.get(key,null);
+    if(per==null && st.drama.id && String(st.drama.id).indexOf(st.source+":")===0)per=Settings.get("skip:"+st.drama.id+":"+kind,0);
+    return Math.max(0,Math.min(180,Number(per)||0));
   }
   var skipBtn = $("skip");
   skipBtn.onclick = function () {
@@ -653,21 +682,22 @@ Player.mount = function (root, params) {
   }
 
   /* ---------- save / resume ---------- */
-  function progressKey() { return st.drama.id + "|" + st.chapter.id; }
+  function progressKey() { return episodeProgressKey(st.source,st.drama,st.chapter,st.chapter.offlineCacheId); }
   function saveNow() {
     if (st.destroyed || !st.mediaReady || !st.chapter || !isFinite(video.duration) || video.duration <= 0) return;
     var pos = video.currentTime || 0, dur = video.duration || 0;
     if (!isFinite(dur)) dur = 0;
+    var partial=!!(params.cached&&st.media&&st.media.partial),finished=!partial&&(!!st.completed||pos>=dur-.5);
     call("progress.set", {
       key: progressKey(),
-      value: { position: pos, duration: dur, lineIndex: st.lineIndex, episodeIndex: st.index, updatedAt: Date.now() }
+      value: { position: pos, duration: dur, lineIndex: st.lineIndex, episodeIndex: st.index, updatedAt: Date.now(), completed:finished, partial:partial }
     }).catch(function () {});
     Player.lastHistory = {
-        dramaId: st.drama.id, source: st.source, sourceId: st.drama.sourceId || String(st.drama.id||"").replace(new RegExp("^"+st.source+":"),""),
+        dramaId: watchDramaKey(st.source,st.drama), source: st.source, sourceId: st.drama.sourceId || String(st.drama.id||"").replace(new RegExp("^"+st.source+":"),""),
         title: st.drama.title || st.drama.name, cover: st.drama.cover || st.drama.coverUrl || "", coverReferer: st.drama.coverReferer || st.drama.referer || "",
         sourceName: st.drama.channelName || st.source,
         chapterId: st.chapter.id, chapterTitle: st.chapter.title,
-        episodeIndex: st.index, position: pos, duration: dur
+        episodeIndex: st.index, position: pos, duration: dur, cached:!!params.cached, offlineCacheId:st.chapter.offlineCacheId||null, completed:finished, partial:partial
     };
     call("history.upsert", {item:Player.lastHistory}).catch(function(){});
   }
@@ -876,9 +906,10 @@ Player.mount = function (root, params) {
     closeNative(); video.pause();
     if (st.hls) { st.hls.destroy(); st.hls = null; }
     video.removeAttribute("src"); video.load();
-    clearTimeout(st.loadTimeout); st.originalUrl = ""; st.tried = {}; st.variants = []; st.lineIndex = 0;
+    clearTimeout(st.loadTimeout); st.originalUrl = ""; st.media=null; st.tried = {}; st.variants = []; st.lineIndex = 0;
     st.chapter = st.chapters[st.index];
     st.resumeApplied = false;
+    st.completed=false;
     st.outroHandled = false;
     title();
     renderEpPanel($("ep-embed"));
@@ -886,7 +917,7 @@ Player.mount = function (root, params) {
     $("p-error").classList.remove("show");
     dm.setItems([]); st.hasDanmaku = false; updateDmBtn();
     var progressPromise = call("progress.get", {key:progressKey()}).catch(function(){return null;});
-    var resolvePromise=params.cached?call("downloads.play",{id:st.chapter.offlineCacheId||params.cached}).then(function(m){return {url:m.url,hls:m.hls,partial:!!m.partial,offline:true,offlineCacheId:st.chapter.offlineCacheId||params.cached};}):call("source.resolve", { source: st.source, dramaId: st.drama.id, dramaTitle: st.drama.title || st.drama.name || "", index: st.index + 1, chapter: st.chapter,clientRequestId:requestId,clientSessionId:st.sessionId });
+    var resolvePromise=params.watchMedia?call("watch.media",params.watchMedia).then(function(m){return {url:m.url,hls:m.hls,offline:true,watchRemote:true};}):params.cached?call("downloads.play",{id:st.chapter.offlineCacheId||params.cached}).then(function(m){return {url:m.url,hls:m.hls,partial:!!m.partial,offline:true,offlineCacheId:st.chapter.offlineCacheId||params.cached};}):call("source.resolve", { source: st.source, dramaId: st.drama.id, dramaTitle: st.drama.title || st.drama.name || "", index: st.index + 1, chapter: st.chapter,clientRequestId:requestId,clientSessionId:st.sessionId });
     resolvePromise.then(function (media) {
       if (st.destroyed || requestId !== st.requestId) return;
       clearTimeout(st.resolveTimeout);
@@ -924,6 +955,7 @@ Player.mount = function (root, params) {
 
   function switchEpisode(idx) {
     if(idx<0||idx>=st.chapters.length||idx===st.index)return;
+    if(window.WatchTogether)WatchTogether.localAction();
     saveNow();
     st.index = idx;
     loadEpisode();
@@ -952,7 +984,7 @@ Player.mount = function (root, params) {
     var intro = skipCfg("intro");
     if (!st.resumeApplied) {
       st.resumeApplied = true;
-      if (st._resume && st._resume.position < (video.duration || 1) - 1) {
+      if (st._resume && !st._resume.completed && st._resume.position < (video.duration || 1) - 1) {
         var pos = st._resume.position;
         if (intro > 0 && pos < intro) pos = intro;
         video.currentTime = pos;
@@ -965,6 +997,7 @@ Player.mount = function (root, params) {
       }
       st._resume = null;
     }
+    orientFullscreen();
     resizeCanvases();
     applyGL();
     loadDanmaku();
@@ -990,7 +1023,7 @@ Player.mount = function (root, params) {
   video.addEventListener("canplay", function () { if(!st.transitioning)setLoading(false); });
   video.addEventListener("ended", function () {
     if(st.transitioning||!st.mediaReady||st.destroyed)return;
-    saveNow();
+    st.completed=!(params.cached&&st.media&&st.media.partial);saveNow();
     if (st.stopAfterEpisode) { toast("定时关闭：本集已播完"); Player.handleBack(); return; }
     if (Settings.get("autoNext", true)) nextEpisode();
     else updatePlayUI();
@@ -1020,7 +1053,7 @@ Player.mount = function (root, params) {
   call("fav.contains",{dramaId:st.drama.id}).then(function(v){if(!st.destroyed&&!favRevision){fav=v===true;drawFav();}}).catch(function(){});
   function toggleFav(){if(favBusy)return;favBusy=true;++favRevision;var d=st.drama,next=!fav;var job=next?call("fav.add",{item:{dramaId:d.id,source:st.source,sourceId:sourceId(),title:d.title||d.name,cover:d.cover||d.coverUrl||"",coverReferer:d.coverReferer||d.referer||"",sourceName:d.channelName||st.source,totalEpisode:d.totalEpisode||st.chapters.length}}):call("fav.remove",{ids:[d.id]});job.then(function(){fav=next;drawFav();toast(fav?"已收藏":"已取消收藏");}).catch(function(e){toast(e.message);}).finally(function(){favBusy=false;});}
   $("p-fav").onclick=toggleFav;
-  $("p-cache").hidden=!!params.cached;$("p-cache").onclick=function(){cacheEpisodeSheet(st.source,st.drama,st.chapters,st.index,st.variants[st.lineIndex]&&{name:st.variants[st.lineIndex].name||"",quality:st.variants[st.lineIndex].quality||0});};
+  $("p-cache").hidden=!!params.cached||!!params.watchMedia;$("p-cast").hidden=!!params.watchMedia;$("p-cache").onclick=function(){cacheEpisodeSheet(st.source,st.drama,st.chapters,st.index,st.variants[st.lineIndex]&&{name:st.variants[st.lineIndex].name||"",quality:st.variants[st.lineIndex].quality||0});};
   function infoSheet(){
     var b=el('<div class="player-detail-sheet"></div>');var sh=sheet({title:"影视详情",body:b,forceRight:false});
     function draw(d,chapters){b.replaceChildren();var hero=el('<div class="row"><div class="row-cover portrait">'+coverImg(d.cover||d.coverUrl||d.poster,d.coverReferer||d.referer,d.title||d.name)+'</div><div class="row-body"><div class="row-title">'+esc(d.title||d.name||"影视")+'</div><div class="row-sub">'+esc(d.channelName||st.source)+' · '+chapters.length+' 集</div></div></div>');sourceCover(hero.querySelector(".row-cover"),d,st.source);b.appendChild(hero);var fields=[["分类",d.categoryName||d.category],["上映",d.onlineDate||d.year],["地区",d.region||d.area],["导演",d.director],["演员",d.actors||d.cast],["状态",d.releaseStatus||d.status||d.finishStatus],["标签",d.tags],["热度",d.heat],["评分",d.score],["播放量",d.views],["简介",d.desc||d.intro||d.description]];fields.forEach(function(f){if(f[1]!==undefined&&f[1]!==null&&f[1]!==""){var val=Array.isArray(f[1])?f[1].join("、"):String(f[1]);b.appendChild(el('<div class="ps-section"><div class="ps-label">'+f[0]+'</div><div class="detail-value">'+esc(val)+'</div></div>'));}});var ep=el('<div class="ps-section"><div class="ps-label">剧集</div><div class="tag-cloud"></div></div>');chapters.forEach(function(c,i){var chip=el('<button class="chip">'+esc(c.title||"第 "+(i+1)+" 集")+'</button>');chip.onclick=function(){var index=st.chapters.findIndex(function(x){return x.id===c.id;});if(index>=0){sh.close();switchEpisode(index);}else{sh.close();goDetail();}};ep.lastChild.appendChild(chip);});b.appendChild(ep);var btn=el('<button class="btn btn-primary btn-block">进入完整详情页</button>');btn.onclick=function(){sh.close();goDetail();};b.appendChild(btn);}
@@ -1051,17 +1084,19 @@ Player.mount = function (root, params) {
 
   /* ---------- fullscreen ---------- */
   st.toggleFS = function () {
+    if(window.WatchTogether)WatchTogether.localAction();
     st.fs = !st.fs;
     ppage.classList.toggle("fs", st.fs);document.body.classList.toggle("fullscreen-player",st.fs);
     stage.classList.toggle("fs-mode", st.fs);
     $("c-fs").innerHTML = icon(st.fs ? "fsExit" : "fullscreen");
     if (!desktop) {
       call("device.fullscreen", { on: st.fs }).catch(function () {});
-      call("device.orientation", { mode: st.fs ? "landscape" : "portrait" }).catch(function () {});
+      if(st.fs)orientFullscreen();else{st.orientation=null;ppage.classList.remove("fs-vertical");call("device.orientation",{mode:"portrait"}).catch(function(){});}
     } else {
       call("device.fullscreen", { on: st.fs }).catch(function () {});
+      if(st.fs)orientFullscreen();else ppage.classList.remove("fs-vertical");
     }
-    [0,80,250,600].forEach(function(ms){setTimeout(syncWindowLayout,ms);});
+    refreshExtras();[0,80,250,600].forEach(function(ms){setTimeout(syncWindowLayout,ms);});
     showUI();
   };
   $("c-fs").onclick = function () { st.toggleFS(); };
@@ -1094,12 +1129,13 @@ Player.mount = function (root, params) {
     var s1 = section("倍速");
     chips(s1, [[0.5, "0.5x"], [0.75, "0.75x"], [1, "1x"], [1.25, "1.25x"], [1.5, "1.5x"], [2, "2x"], [3, "3x"]], st.speed, function (v) { setSpeed(v); });
     var s2 = section("画面比例");
-    chips(s2, [["contain", "适应"], ["cover", "填充"], ["fill", "拉伸"], ["169", "16:9"], ["43", "4:3"]], st.aspect, function (v) { applyAspect(v); Settings.set("aspect", v); });
+    chips(s2, [["contain", "适应"], ["safeFit", "完美适配"], ["cover", "填充"], ["fill", "拉伸"], ["169", "16:9"], ["43", "4:3"]], st.aspect, function (v) { applyAspect(v); Settings.set("aspect", v); });
     var s3 = section("定时关闭");
     chips(s3, [[0, "不开启"], [15, "15分钟"], [30, "30分钟"], [60, "60分钟"], [90, "90分钟"], [-1, "播完本集"]], 0, function (v) { setTimer(v); });
+    var displaySection=section("全屏与显示");appendPlayerDisplaySettings(displaySection);displaySection.addEventListener("click",function(){refreshExtras();orientFullscreen();});
     var s4 = section("跳过片头片尾（本部影视）");
-    ["intro","outro"].forEach(function(k){var v=skipCfg(k),r=el('<div class="set-slider"><div class="lbl"><span>'+(k==="intro"?"片头":"片尾")+'</span><span class="v">'+v+' 秒</span></div><input type="range" min="0" max="'+Math.max(180,v)+'" step="1" value="'+v+'"></div>');var i=r.querySelector("input");i.oninput=function(){r.querySelector(".v").textContent=i.value+" 秒";};i.onchange=function(){Settings.set("skip:"+st.drama.id+":"+k,Number(i.value));};s4.appendChild(r);});
-    s4.appendChild(el('<div class="ps-note">0 表示不跳过；全局默认值在 设置 › 播放设置 中调整</div>'));
+    ["intro","outro"].forEach(function(k){var v=skipCfg(k),r=el('<div class="set-slider"><div class="lbl"><span>'+(k==="intro"?"片头":"片尾")+'</span><span class="v">'+v+' 秒</span></div><input type="range" min="0" max="'+Math.max(180,v)+'" step="1" value="'+v+'"></div>');var i=r.querySelector("input");i.oninput=function(){r.querySelector(".v").textContent=i.value+" 秒";};i.onchange=function(){Settings.set(skipKey(k),Number(i.value));updateSkipBtn();};s4.appendChild(r);});
+    s4.appendChild(el('<div class="ps-note">仅对当前影视生效，未设置或 0 秒均不跳过。</div>'));
     var s5 = section("解码方式");s5.classList.add("decoder-options-v11");
     if(!desktop){
       chips(s5,[["web","默认 WebView"],["exo","原生 ExoPlayer"]],Settings.get("playerEngine","web"),function(v){Settings.set("playerEngine",v);saveNow();closeTopOverlay();loadEpisode();});
@@ -1159,14 +1195,14 @@ Player.mount = function (root, params) {
       s8.appendChild(r);
     });
     var actions=el('<div class="player-actions"></div>');[cacheBtn,detail,copy].forEach(function(n){if(n.parentNode)actions.appendChild(n);});var favBtn=el('<button class="btn btn-block">'+icon("heartO")+'<span>'+(fav?"取消收藏":"收藏影视")+'</span></button>');favBtn.onclick=function(){toggleFav();closeTopOverlay();};actions.appendChild(favBtn);var castBtn=el('<button class="btn btn-block">'+icon("monitor")+'<span>DLNA 投屏</span></button>');castBtn.onclick=function(){closeTopOverlay();openCast();};actions.appendChild(castBtn);var allCache=el('<button class="btn btn-block">'+icon("grid")+'<span>选择缓存剧集</span></button>');allCache.onclick=function(){closeTopOverlay();cacheEpisodeSheet(st.source,st.drama,st.chapters,st.index,st.variants[st.lineIndex]&&{name:st.variants[st.lineIndex].name||"",quality:st.variants[st.lineIndex].quality||0});};if(!params.cached)actions.appendChild(allCache);
-    if(!st.hasDanmaku)s8.remove();var audio=effects.querySelector(".effect-audio");var tabs=categoryPanels(body,[{name:"操作",nodes:[actions]},{name:"播放",nodes:[s1,s2,s3,s4]},{name:"解码",nodes:[s5]},{name:"画质",nodes:Settings.get("playerEngine","web")==="web"?[s7,effects]:[effects]},{name:"音效",nodes:[audio]},{name:"弹幕",nodes:st.hasDanmaku?[s8]:[]}],"操作");
+    if(!st.hasDanmaku)s8.remove();var audio=effects.querySelector(".effect-audio");var tabs=categoryPanels(body,[{name:"操作",nodes:[actions]},{name:"播放",nodes:[s1,s2,s3,displaySection,s4]},{name:"解码",nodes:[s5]},{name:"画质",nodes:Settings.get("playerEngine","web")==="web"?[s7,effects]:[effects]},{name:"音效",nodes:[audio]},{name:"弹幕",nodes:st.hasDanmaku?[s8]:[]}],"操作");
     var sh = sheet({ title: "播放设置", body: body, forceRight: st.fs || desktop, onClose: showUI });sh.root.classList.add("player-settings-v7","player-settings-v8");sh.root.insertBefore(tabs,sh.body);
     showUI();
   };
 
   /* ---------- keyboard ---------- */
   var held = null, holdTimer = 0;
-  function seekBy(n) { if (!isFinite(video.duration)) return; var target=Math.max(0,Math.min(video.duration,video.currentTime+n));showPreview(target);video.currentTime = target; dm.seek(video.currentTime); showUI(); }
+  function seekBy(n) { if (!isFinite(video.duration)) return;if(window.WatchTogether)WatchTogether.localAction(); var target=Math.max(0,Math.min(video.duration,video.currentTime+n));showPreview(target);video.currentTime = target; dm.seek(video.currentTime); showUI(); }
   function releaseKey(cancel) { if (!held) return; var h=held; held=null; clearTimeout(holdTimer); if (st.boosted) boostOff(); else if (!cancel && h.tap) seekBy(5); }
   function keyup(e) { if (held && (e.type.startsWith("pointer")?"Mouse"+e.button:(e.code||e.key)) === held.code) { e.preventDefault(); releaseKey(false); } }
   function cancelKeys(){releaseKey(true);}
@@ -1203,14 +1239,14 @@ Player.mount = function (root, params) {
     clearTimeout(g.lp); clearTimeout(g.tapTimer); releaseKey(true); boostOff();
     document.removeEventListener("keyup",keyup,true); window.removeEventListener("blur",cancelKeys); document.removeEventListener("visibilitychange",visibility);
     Player.active = false;
-    clearInterval(timerInt);clearInterval(bufferTimer);
-    clearTimeout(st.loadTimeout);clearTimeout(st.resolveTimeout);
+    clearInterval(timerInt);clearInterval(bufferTimer);clearInterval(clockTick);
+    clearInterval(ambientTick);clearTimeout(st.loadTimeout);clearTimeout(st.resolveTimeout);
     clearTimeout(uiTimer);clearTimeout(levelTimer);clearTimeout(volumeSend);clearTimeout(brightnessSend);resetPreview();
     window.removeEventListener("resize", resizeCanvases);if(sizeObserver)sizeObserver.disconnect();
     Events.map.windowLayout=(Events.map.windowLayout||[]).filter(function(f){return f!==syncWindowLayout;});document.removeEventListener("keydown",desktopActivity,true);document.removeEventListener("pointermove",desktopActivity);document.removeEventListener("pointerdown",desktopActivity);document.removeEventListener("wheel",desktopActivity);
     dm.stop();
     if (st.gl) st.gl.stop();
-    clearTimeout(nativeLayoutTimer);clearTimeout(effectTimer);document.removeEventListener("pointerdown",resumeAudio,true);closeNative();if(audioGraph){audioGraph.ac.close().catch(function(){});audioGraph=null;}pipState();document.body.classList.remove("pip-view","fullscreen-player");
+    clearTimeout(nativeLayoutTimer);nativeLayoutTimer=0;clearTimeout(effectTimer);document.removeEventListener("pointerdown",resumeAudio,true);closeNative();if(audioGraph){audioGraph.ac.close().catch(function(){});audioGraph=null;}pipState();document.body.classList.remove("pip-view","fullscreen-player");
     Events.map.nativePlayback=(Events.map.nativePlayback||[]).filter(function(f){return f!==nativeEvent;});
     Events.map.pip=(Events.map.pip||[]).filter(function(f){return f!==pipEvent;});
     if (st.hls) { st.hls.destroy(); st.hls = null; }
@@ -1232,6 +1268,8 @@ Player.mount = function (root, params) {
     }
   };
 
+  st.watchSnapshot=function(){if(params.cached&&!st.media)return null;var id=String(st.drama.sourceId||st.drama.id||"");if(id.startsWith(st.source+":"))id=id.slice(st.source.length+1);return {source:st.source,dramaId:id,chapterId:String(st.chapter&&st.chapter.id||""),index:params.watchMedia?params.watchIndex:st.index,cacheId:params.cached&&st.media&&!st.media.partial?String(st.chapter.offlineCacheId||params.cached):undefined,share:params.watchMedia||undefined,position:Number(video.currentTime)||0,ready:!!st.mediaReady&&!st.transitioning,paused:!!video.paused,speed:st.speed,volume:st.volume,brightness:st.brightness,fs:st.fs};};
+  st.watchApply=function(v){if(st.destroyed)return false;var idx=v.chapterId?st.chapters.findIndex(function(c){return String(c.id)===v.chapterId;}):-1;if(idx<0)idx=params.watchMedia?0:v.index;if(idx<0||idx>=st.chapters.length)return false;if(idx!==st.index){switchEpisode(idx);return false;}if(!st.mediaReady||st.transitioning)return false;var p=Math.max(0,Math.min(Number(video.duration)||0,Number(v.position)||0));if(Math.abs(video.currentTime-p)>1.2){video.currentTime=p;dm.seek(p);}if(Math.abs(st.speed-v.speed)>.01&&v.speed>=.25&&v.speed<=4){st.speed=v.speed;video.playbackRate=v.speed;updateSpeedBtn();}if(Math.abs(st.volume-v.volume)>.015)setVolume(v.volume,false);if(Math.abs(st.brightness-v.brightness)>.015)setBrightness(v.brightness,false);if(v.paused!==video.paused){if(v.paused)video.pause();else video.play().catch(function(){});}return true;};
   applyAspect(st.aspect);
   resizeCanvases();
   loadEpisode();

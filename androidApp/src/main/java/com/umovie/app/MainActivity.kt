@@ -54,6 +54,9 @@ class MainActivity : ComponentActivity() {
     private var webView: WebView? = null
     private var contentFrame: FrameLayout? = null
     private var immersivePlayback = false
+    private var playerEdgeToEdge = false
+    private var lightStatusBars = false
+    private var pendingShortcut: String? = null
     private var exo: NativePlayback? = null
     private var pipEnabled = false
     private var pipPlaying = false
@@ -162,6 +165,7 @@ class MainActivity : ComponentActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingShortcut = shortcutPage(intent)
         core = AppCore.get(applicationContext)
         startCacheServiceIfNeeded()
         audio = getSystemService(AUDIO_SERVICE) as AudioManager
@@ -177,7 +181,8 @@ class MainActivity : ComponentActivity() {
             isAppearanceLightNavigationBars = false
         }
 
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+        if (android.os.Build.VERSION.SDK_INT >= 34) installPlatformBack()
+        else onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackStarted(backEvent: BackEventCompat) {
                 emit("backStarted", JSONObject().put("edge", backEvent.swipeEdge).put("progress", backEvent.progress).toString())
             }
@@ -202,7 +207,10 @@ class MainActivity : ComponentActivity() {
                                 val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
                                                                 val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
                                 val left = if (immersivePlayback) 0 else safe.left
-                                val top = if (immersivePlayback) 0 else safe.top
+                                val top = if (immersivePlayback || playerEdgeToEdge) 0 else safe.top
+                                val statusTop = if (immersivePlayback || !playerEdgeToEdge) 0 else insets.getInsets(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout()).top
+                                val cssTop = statusTop / resources.displayMetrics.density
+                                if(playerEdgeToEdge)emit("playerInsets", JSONObject().put("top",cssTop).toString())
                                 val right = if (immersivePlayback) 0 else safe.right
                                 val bottom = if (immersivePlayback) 0 else maxOf(safe.bottom, ime.bottom)
                                 v.setPadding(left, top, right, bottom)
@@ -284,6 +292,34 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    @android.annotation.TargetApi(34)
+    private fun installPlatformBack() {
+        onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+            object : android.window.OnBackAnimationCallback {
+                override fun onBackStarted(backEvent: android.window.BackEvent) {
+                    emit("backStarted", JSONObject().put("edge", backEvent.swipeEdge).put("progress", backEvent.progress).toString())
+                }
+                override fun onBackProgressed(backEvent: android.window.BackEvent) {
+                    emit("backProgressed", JSONObject().put("edge", backEvent.swipeEdge).put("progress", backEvent.progress).toString())
+                }
+                override fun onBackCancelled() { emit("backCancelled", "{}") }
+                override fun onBackInvoked() { emit("back", "{}") }
+            })
+    }
+    private fun shortcutPage(intent: Intent?): String? = when(intent?.action) {
+        "com.umovie.app.SHORTCUT_SEARCH" -> "search"
+        "com.umovie.app.SHORTCUT_DOWNLOADS" -> "downloads"
+        else -> null
+    }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val page = shortcutPage(intent) ?: return
+        pendingShortcut = page
+        // The JS side polls once startup is ready; a warm launch can consume immediately.
+        if(pageReady) emit("shortcutAvailable", "{}")
     }
 
     fun emit(event: String, json: String) {
@@ -428,14 +464,32 @@ class MainActivity : ComponentActivity() {
                 }
                 ok(id, true)
             }
+            "device.takeShortcut" -> runOnUiThread {
+                val page = pendingShortcut; pendingShortcut = null; ok(id, page)
+            }
+            "device.playerInsets" -> runOnUiThread {
+                playerEdgeToEdge = p.optBoolean("on",false)
+                window.statusBarColor = android.graphics.Color.TRANSPARENT
+                if (android.os.Build.VERSION.SDK_INT >= 29) window.isStatusBarContrastEnforced = false
+                if (playerEdgeToEdge) WindowInsetsControllerCompat(window,window.decorView).isAppearanceLightStatusBars = false
+                else {
+                    // Restore theme icons using the last requested system-bar appearance.
+                    WindowInsetsControllerCompat(window,window.decorView).isAppearanceLightStatusBars = lightStatusBars
+                }
+                val inset = contentFrame?.let { ViewCompat.getRootWindowInsets(it) }?.getInsets(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout())?.top ?: 0
+                if(playerEdgeToEdge) contentFrame?.let { it.setPadding(it.paddingLeft,0,it.paddingRight,it.paddingBottom) }
+                contentFrame?.let { ViewCompat.requestApplyInsets(it) }
+                ok(id,JSONObject().put("top",if(playerEdgeToEdge && !immersivePlayback)inset/resources.displayMetrics.density else 0f))
+            }
             "device.systemBars" -> {
                 val light = p.optBoolean("light", false)
                 runOnUiThread {
                     val bg = runCatching { android.graphics.Color.parseColor(p.optString("background")) }.getOrElse { if (light) 0xFFF4F5F7.toInt() else 0xFF0E1013.toInt() }
+                    lightStatusBars = light
                     contentFrame?.setBackgroundColor(bg)
-                    webView?.setBackgroundColor(bg)
+                    if(!playerEdgeToEdge) webView?.setBackgroundColor(bg)
                     WindowInsetsControllerCompat(window, window.decorView).apply {
-                        isAppearanceLightStatusBars = light
+                        isAppearanceLightStatusBars = light && !playerEdgeToEdge
                         isAppearanceLightNavigationBars = light
                     }
                 }

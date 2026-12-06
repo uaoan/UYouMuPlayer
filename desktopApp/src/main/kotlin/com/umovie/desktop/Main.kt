@@ -7,6 +7,8 @@ import androidx.compose.ui.awt.SwingPanel
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowPosition
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.umovie.core.Core
@@ -46,7 +48,7 @@ private class EdgePanel(private val core: Core, private val bridge: DesktopBridg
     private var started = false
     @Volatile private var standaloneMode = false
     private val status = JPanel(BorderLayout()).apply { background = Color(22,25,31) }
-    private val message = JLabel("优幕 1.0.1 · 正在等待窗口显示…").apply { foreground = Color(232,234,237) }
+    private val message = JLabel("优幕 1.0.2 · 正在等待窗口显示…").apply { foreground = Color(232,234,237) }
     private val canvas = Canvas().apply { background = Color(14,16,19) }
     private val retry = JButton("重试")
     private val separate = JButton("独立 WebView2 窗口")
@@ -194,7 +196,7 @@ private class EdgePanel(private val core: Core, private val bridge: DesktopBridg
             ready = false
             standaloneMode = true
             SwingUtilities.invokeLater { separate.isEnabled = false; retry.isEnabled = false }
-            val shell = Shell(d).apply { text = "优幕 1.0.1 · 兼容窗口"; layout = FillLayout(); setSize(1280,820) }
+            val shell = Shell(d).apply { text = "优幕 1.0.2 · 兼容窗口"; layout = FillLayout(); setSize(1280,820) }
             installBrowser(d, shell)
             bridge.standaloneWindow = { action -> if (!d.isDisposed) d.asyncExec { if (!shell.isDisposed) when(action){"minimize"->shell.minimized=true;"maximize"->shell.maximized=!shell.maximized;"close"->shell.close();else->Unit} } }
             bridge.standaloneFullscreen = { on -> if (!d.isDisposed) d.asyncExec { if (!shell.isDisposed) shell.fullScreen = on } }
@@ -202,6 +204,10 @@ private class EdgePanel(private val core: Core, private val bridge: DesktopBridg
                 bridge.standaloneFullscreen = null;bridge.standaloneWindow=null
                 if (!closed) SwingUtilities.invokeLater { bridge.requestExit() }
             }
+            val area = d.primaryMonitor.clientArea
+            shell.setSize(minOf(1280,area.width),minOf(820,area.height))
+            val size = shell.size
+            shell.setLocation(area.x+(area.width-size.x)/2,area.y+(area.height-size.y)/2)
             shell.open(); shell.layout(true,true)
             d.timerExec(200) { navigate(shell) }
             updateStatus("已打开独立 WebView2 窗口；请在该窗口操作。")
@@ -261,8 +267,8 @@ fun main(args: Array<String>) {
                 frame.isVisible=false
             }else shutdown()
         }
-        val state = rememberWindowState(size = DpSize(1280.dp, 820.dp))
-        Window(onCloseRequest = { closeWindow() }, state = state, title = "优幕 1.0.1", undecorated = !standaloneOnly) {
+        val state = rememberWindowState(position = WindowPosition(Alignment.Center), size = DpSize(1280.dp, 820.dp))
+        Window(onCloseRequest = { closeWindow() }, state = state, title = "优幕 1.0.2", undecorated = !standaloneOnly) {
             val awtWindow = window
             awt=awtWindow
             runCatching { awtWindow.iconImage=object {}.javaClass.getResourceAsStream("/youmu-icon.png")!!.use{javax.imageio.ImageIO.read(it)} }

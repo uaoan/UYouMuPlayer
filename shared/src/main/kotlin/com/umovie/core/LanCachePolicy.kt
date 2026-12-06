@@ -6,8 +6,8 @@ internal object LanCachePolicy {
     val mediaName=Regex("(?:media\\.mp4|index\\.m3u8|part-[0-9]+\\.(?:bin|ts|m4s|mp4))")
     val coverName=Regex("cover\\.(?:jpg|png|webp|gif)")
     fun allowed(name:String)=mediaName.matches(name)||coverName.matches(name)
-    fun validate(type:String,dir:File):Long {
-        val files=dir.listFiles()?.toList()?:error("缓存目录不存在")
+    fun validate(type:String,dir:File,allowLocalSidecars:Boolean=false):Long {
+        val files=dir.listFiles()?.filterNot{allowLocalSidecars&&it.name in listOf("playlist-id.txt","partial.m3u8","validator.txt")}?:error("缓存目录不存在")
         require(files.isNotEmpty()&&files.size<=30004&&files.all{it.isFile&&allowed(it.name)&&it.length()>0&&!java.nio.file.Files.isSymbolicLink(it.toPath())}){"缓存文件不完整或名称无效"}
         require(files.count{coverName.matches(it.name)}<=1){"封面文件重复"}
         if(type=="mp4"){

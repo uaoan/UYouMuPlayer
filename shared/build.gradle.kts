@@ -40,3 +40,11 @@ tasks.register<JavaExec>("repositoryRefreshIntegration") {
     classpath = sourceSets["test"].runtimeClasspath
     mainClass.set("com.umovie.core.RepositoryRefreshIntegrationKt")
 }
+
+tasks.register<JavaExec>("watchTogetherIntegration") {
+    group = "verification"
+    description = "Real LAN watch-room pairing, bidirectional messages and disconnect integration test"
+    dependsOn("testClasses")
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("com.umovie.core.WatchTogetherIntegrationKt")
+}

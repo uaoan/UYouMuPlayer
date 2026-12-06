@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="search" android:enabled="true" android:icon="@drawable/ic_shortcut_search" android:shortcutShortLabel="@string/shortcut_search">
+        <intent android:action="com.umovie.app.SHORTCUT_SEARCH" android:targetPackage="com.umovie.app" android:targetClass="com.umovie.app.MainActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="downloads" android:enabled="true" android:icon="@drawable/ic_shortcut_downloads" android:shortcutShortLabel="@string/shortcut_downloads">
+        <intent android:action="com.umovie.app.SHORTCUT_DOWNLOADS" android:targetPackage="com.umovie.app" android:targetClass="com.umovie.app.MainActivity" />
+    </shortcut>
+</shortcuts>

@@ -1,0 +1,63 @@
+PASS android density preserves full app width
+PASS android density changes card text size
+PASS android settings item text shrinks without page inset
+PASS android history contains all 24 records
+PASS android history defaults all
+PASS android history click jumps, never filters other days
+PASS android history sticky header fully visible
+PASS android history scroll spy changes active node
+PASS android history symmetric list margins
+PASS android favorites contains all 24 records
+PASS android favorites defaults all
+PASS android favorites click jumps, never filters other days
+PASS android favorites sticky header fully visible
+PASS android favorites scroll spy changes active node
+PASS android favorites symmetric list margins
+PASS android global skip sliders removed
+PASS android legacy global skip ignored
+PASS android explicitly configured title enables skip
+PASS android portrait metadata enables portrait layout
+PASS android unknown dimensions keep portrait during transition
+PASS android perfect fit keeps 16:9 and all pixels
+PASS android verify code before room connection
+PASS android no events sent before approval
+PASS android local navigation and supported settings publish
+PASS android incoming route and setting apply
+PASS android unknown settings rejected
+PASS android incoming playback resolves local plugin and correct episode
+PASS android incoming playback applies time, speed, volume, brightness
+PASS android stale control revision cannot replace newer playback
+PASS android remote navigation closes prior player
+PASS android no uncaught JS errors []
+PASS windows density preserves full app width
+PASS windows density changes card text size
+PASS windows settings item text shrinks without page inset
+PASS windows history contains all 24 records
+PASS windows history defaults all
+PASS windows history click jumps, never filters other days
+PASS windows history sticky header fully visible
+PASS windows history scroll spy changes active node
+PASS windows history symmetric list margins
+PASS windows favorites contains all 24 records
+PASS windows favorites defaults all
+PASS windows favorites click jumps, never filters other days
+PASS windows favorites sticky header fully visible
+PASS windows favorites scroll spy changes active node
+PASS windows favorites symmetric list margins
+PASS Windows wheel scrolls generic horizontal overflow
+PASS windows global skip sliders removed
+PASS windows legacy global skip ignored
+PASS windows explicitly configured title enables skip
+PASS windows portrait metadata enables portrait layout
+PASS windows unknown dimensions keep portrait during transition
+PASS windows perfect fit keeps 16:9 and all pixels
+PASS windows verify code before room connection
+PASS windows no events sent before approval
+PASS windows local navigation and supported settings publish
+PASS windows incoming route and setting apply
+PASS windows unknown settings rejected
+PASS windows incoming playback resolves local plugin and correct episode
+PASS windows incoming playback applies time, speed, volume, brightness
+PASS windows stale control revision cannot replace newer playback
+PASS windows remote navigation closes prior player
+PASS windows no uncaught JS errors []

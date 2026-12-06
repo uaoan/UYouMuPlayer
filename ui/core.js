@@ -73,6 +73,7 @@ var Settings = {
   set: function (key, value) {
     this.data[key] = value;
     call("settings.set", { key: key, value: value }).catch(function () {});
+    if(window.WatchTogether)WatchTogether.setting(key,value);
   }
 };
 function applyTheme() {
@@ -161,6 +162,7 @@ var ICONS = {
   play: "M8 5v14l11-7z",
   pause: "M6 19h4V5H6v14zm8-14v14h4V5h-4z",
   next: "M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z",
+  people: "M16 11c1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3 1.34 3 3 3zM8 11c1.66 0 3-1.34 3-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5C15 14.17 10.33 13 8 13zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z",
   monitor: "M21 3H3c-1.1 0-2 .9-2 2v13h2V5h18v13h2V5c0-1.1-.9-2-2-2zM3 20h18v2H3zm6-4h6v2H9z",
   fullscreen: "M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z",
   fsExit: "M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z",
@@ -388,7 +390,7 @@ var Router = {
     var previous = this.current;
     var exit = !forward && previous && previous!==entry && previous.root && !isDesktop() ? captureRouteExit(previous.root) : null;
     clearBackPreview();
-    if (previous && previous.root) previous.scroll = previous.root.scrollTop;
+    if (previous && previous.root && previous!==entry) { previous.scroll = previous.root.scrollTop; if(previous.root.__suspend)previous.root.__suspend(); }
     this.current = entry;
     // Each page owns a distinct DOM root. Late network responses cannot erase another page.
     if (entry.page !== "player" && window.Player && Player.active) Player.destroy();
@@ -416,6 +418,7 @@ var Router = {
     if (entry.scroll) requestAnimationFrame(function () { root.scrollTop = entry.scroll; });
     var navPages = { home: 1, history: 1, favorites: 1, settings: 1 };
     document.body.classList.toggle("player-open", entry.page === "player");
+    if(!isDesktop() && App.ready)call("device.playerInsets",{on:entry.page==="player"}).then(function(v){if(Router.current===entry)document.documentElement.style.setProperty("--player-status",(Number(v&&v.top)||0)+"px");}).catch(function(){});
     document.body.classList.toggle("android-subpage", !isDesktop() && !navPages[entry.page]);
     if (navPages[entry.page]) renderNav(entry.page);
     if(!isDesktop() && navPages[entry.page]) bindMainPager(root);
@@ -426,6 +429,7 @@ var Router = {
     } else if(!cached && entry.page!=="player")root.classList.add("route-enter-v7");
     if(exit)animateRouteExit(exit,root);
     reportLayout(root, entry.page);
+    if(window.WatchTogether)WatchTogether.route(entry);
   }
 };
 function handleBack() {
@@ -442,6 +446,7 @@ function handleBack() {
   }
 }
 Events.on("back", function () {
+  if(lastEdgeCommit&&Date.now()-lastEdgeCommit<450&&nativeBackAt<lastEdgeCommit){lastEdgeCommit=0;return;}
   var b=backPreview,from=b&&b.kind==="page"?getComputedStyle(b.current).transform:null;
   try{handleBack();}finally{
     var same=b&&backPreview===b&&b.kind==="page"&&b.current.isConnected;
@@ -519,7 +524,7 @@ function switchMainTab(page,returning){
  Router.stack=[entry];Router.render(entry,!returning&&NAV.findIndex(function(n){return n.id===page;})>NAV.findIndex(function(n){return n.id===old.page;}),!!entry.root);renderNav(page);
 }
 function bindMainPager(root){if(root.__mainPager)return;root.__mainPager=true;var start=null;
- root.addEventListener("touchstart",function(e){if(e.touches.length!==1||e.target.closest("input,textarea,select,button,#catalog,.tabs,.chips,.catalog-nav,.range-tabs,.row-tools,.search-pager")){start=null;return;}var t=e.touches[0];if(t.clientX<24||t.clientX>innerWidth-24){start=null;return;}start={x:t.clientX,y:t.clientY};},{passive:true});
+ root.addEventListener("touchstart",function(e){if(e.touches.length!==1||e.target.closest("input,textarea,select,button,#catalog,.tabs,.chips,.catalog-nav,.range-tabs,.row-tools,.search-pager,.library-date-tabs")){start=null;return;}var t=e.touches[0];if(t.clientX<24||t.clientX>innerWidth-24){start=null;return;}start={x:t.clientX,y:t.clientY};},{passive:true});
  root.addEventListener("touchmove",function(e){if(!start||!e.touches.length)return;var t=e.touches[0],dx=t.clientX-start.x,dy=t.clientY-start.y;if(Math.abs(dy)>18&&Math.abs(dy)>Math.abs(dx)){start=null;return;}if(Math.abs(dx)>20&&Math.abs(dx)>Math.abs(dy)*1.4&&e.cancelable)e.preventDefault();},{passive:false});
  root.addEventListener("touchend",function(e){if(!start)return;var t=e.changedTouches[0],dx=t.clientX-start.x,dy=t.clientY-start.y;start=null;if(Math.abs(dx)<65||Math.abs(dx)<Math.abs(dy)*1.5)return;var order=window.LayoutEditor?LayoutEditor.navOrder():NAV,i=order.findIndex(function(n){return n.id===Router.current.page;}),n=order[i+(dx<0?1:-1)];if(n)switchMainTab(n.id);},{passive:true});root.addEventListener("touchcancel",function(){start=null;});
 }
@@ -606,7 +611,7 @@ function topbarScrollWatch(pageEl) {
 /* ---------- boot / layout recovery ---------- */
 function showStartup(root, message, failed) {
   if(!failed){root.innerHTML=skeletonGrid(12);return;}
-  root.innerHTML = '<div class="startup-status"><div class="startup-version">优幕 1.0.1</div><h2>本地页面初始化</h2><p></p></div>';
+  root.innerHTML = '<div class="startup-status"><div class="startup-version">优幕 1.0.2</div><h2>本地页面初始化</h2><p></p></div>';
   root.querySelector("p").textContent = message;
   if (failed) {
     var b = document.createElement("button"); b.className = "btn btn-primary"; b.textContent = "重新连接";
@@ -630,7 +635,7 @@ function reportLayout(root, pageName) {
       r = root.getBoundingClientRect();
     }
     if (r.width > 1 && r.height > 1 && root.firstChild && nativeBridge()) {
-      call("device.uiReady", {page:pageName, width:Math.round(r.width),height:Math.round(r.height),version:"1.0.1",ready:App.ready}).catch(function(){});
+      call("device.uiReady", {page:pageName, width:Math.round(r.width),height:Math.round(r.height),version:"1.0.2",ready:App.ready}).catch(function(){});
     }
   }); });
 }
@@ -670,8 +675,9 @@ function boot() {
       Settings.data = s || {}; if(isDesktop()){
         if(Settings.get("playerEngine","web")!=="web")Settings.set("playerEngine","web");
         if(!Settings.get("shortcutV109",false)){var old={back:"Numpad4",forward:"Numpad6",volumeUp:"Numpad8",volumeDown:"Numpad2",boost:"Numpad6"};Object.keys(old).forEach(function(k){if(Settings.get("shortcut:"+k,old[k])===old[k])Settings.set("shortcut:"+k,Shortcut.defaults[k]);});Settings.set("shortcutV109",true);}
-      } App.ready = true; boot.running = false; applyTheme();
+      } App.ready = true; boot.running = false; applyTheme(); applyLayoutWidth();
       if (Router.current) Router.render(Router.current, false);
+      if(!isDesktop())call("device.takeShortcut").then(openAppShortcut).catch(function(){});
       return (window.RemoteApp ? RemoteApp.check(false) : Promise.resolve()).then(function(){return call("modules.checkUpdates", {}).catch(function () { return []; });});
     }).then(function (updates) {
       if (updates && updates.length && window.showUpdateDialog) window.showUpdateDialog(updates);
@@ -767,3 +773,26 @@ var rangeObserver=new MutationObserver(function(records){records.forEach(functio
 function animateSharedCover(node, navigate){if(!isDesktop()||!node||matchMedia("(prefers-reduced-motion: reduce)").matches||!node.animate){navigate();return;}var a=node.getBoundingClientRect(),copy=node.cloneNode(true);navigate();var dest=document.querySelector("#page .detail-cover");if(!dest||!a.width||!a.height)return;var b=dest.getBoundingClientRect();if(!b.width||!b.height)return;copy.style.cssText="position:fixed;pointer-events:none;z-index:9999;overflow:hidden;left:"+a.left+"px;top:"+a.top+"px;width:"+a.width+"px;height:"+a.height+"px;transform-origin:top left;";document.body.appendChild(copy);var animation=copy.animate([{transform:"none",opacity:1},{transform:"translate("+(b.left-a.left)+"px,"+(b.top-a.top)+"px) scale("+(b.width/a.width)+","+(b.height/a.height)+")",opacity:.2}],{duration:230,easing:"cubic-bezier(.2,.7,.2,1)"});animation.onfinish=animation.oncancel=function(){copy.remove();};}
 
 function episodeOrderButton(onChange,initial){var reversed=!!initial;var b=el('<button type="button" class="btn btn-sm episode-order"></button>');function draw(){b.textContent=reversed?"↓ 倒序":"↑ 正序";b.setAttribute("aria-pressed",String(reversed));}draw();b.onclick=function(e){e.stopPropagation();reversed=!reversed;draw();onChange(reversed);};return b;}
+
+// A layout width preference is committed only when the user applies it.
+function applyLayoutWidth(){var n=Math.max(60,Math.min(100,Number(Settings.get("layoutWidth",100))||100));document.documentElement.style.setProperty("--layout-width",n+"%");document.documentElement.style.setProperty("--list-scale",n/100);}
+function openAppShortcut(v){var page=typeof v==="string"?v:v&&v.page;if(!App.ready||!Router.current||!/^(search|downloads)$/.test(page||""))return;if(Router.current.page===page)return;while(Overlays.length&&closeTopOverlay()){}Router.reset("home");Router.push(page);}
+Events.on("appShortcut",openAppShortcut);
+// The native callback is authoritative. The in-app edge fallback also supports older Android/WebView builds.
+var nativeBackAt=0,edgeBack=null,lastEdgeCommit=0;
+Events.on("backStarted",function(){nativeBackAt=Date.now();edgeBack=null;});
+Events.on("backProgressed",function(){nativeBackAt=Date.now();edgeBack=null;});
+Events.on("back",function(){nativeBackAt=Date.now();edgeBack=null;});
+document.addEventListener("touchstart",function(e){if(isDesktop()||!Settings.get("predictiveBack",false)||e.touches.length!==1||Date.now()-nativeBackAt<350)return;var t=e.touches[0];if(t.clientX>28&&t.clientX<innerWidth-28)return;if(!previousBackEntry()&&!Overlays.length&&!Player.active)return;edgeBack={x:t.clientX,y:t.clientY,edge:t.clientX<innerWidth/2?0:1,active:false,p:0};},{passive:true,capture:true});
+document.addEventListener("touchmove",function(e){var b=edgeBack;if(!b||e.touches.length!==1)return;var t=e.touches[0],dx=(t.clientX-b.x)*(b.edge===1?-1:1),dy=Math.abs(t.clientY-b.y);if(!b.active&&dy>15&&dy>dx){edgeBack=null;return;}if(!b.active&&dx>12&&dx>dy*1.3){b.active=true;if(Player.active&&Player.st&&Player.st.cancelTouchGesture)Player.st.cancelTouchGesture();startBackPreview(b);}if(b.active){if(e.cancelable)e.preventDefault();e.stopPropagation();b.p=Math.max(0,Math.min(1,dx/Math.max(100,innerWidth*.36)));updateBackPreview({edge:b.edge,progress:b.p});}},{passive:false,capture:true});
+function finishEdgeBack(cancel,e){var b=edgeBack;edgeBack=null;if(!b||!b.active)return;if(e&&e.cancelable)e.preventDefault();if(e)e.stopPropagation();if(!cancel&&b.p>.36){lastEdgeCommit=Date.now();handleBack();clearBackPreview();}else{var current=backPreview&&backPreview.current,from=current&&getComputedStyle(current).transform;clearBackPreview();if(current&&current.animate)current.animate([{transform:from},{transform:getComputedStyle(current).transform}],{duration:170});}}
+document.addEventListener("touchend",function(e){finishEdgeBack(false,e);},{passive:false,capture:true});document.addEventListener("touchcancel",function(e){finishEdgeBack(true,e);},{passive:false,capture:true});
+
+Events.on("playerInsets",function(v){if(Router.current&&Router.current.page==="player")document.documentElement.style.setProperty("--player-status",(Number(v&&v.top)||0)+"px");});
+Events.on("shortcutAvailable",function(){if(App.ready)call("device.takeShortcut").then(openAppShortcut).catch(function(){});});
+
+function watchDramaKey(source,drama){return String(drama&&drama.id||String(source||"")+":title:"+String(drama&& (drama.title||drama.name)||"影视"));}
+function episodeProgressKey(source,drama,chapter,cacheId){return watchDramaKey(source,drama)+"|"+String(chapter&&chapter.id!=null&&String(chapter.id)!==""?chapter.id:chapter&&chapter.title?"title:"+chapter.title:chapter&&chapter.currentEpisode!=null?"episode:"+chapter.currentEpisode:"cache:"+(cacheId||chapter&&chapter.offlineCacheId||"unknown"));}
+
+// Mouse wheel over horizontal overflow: preserve native vertical scrolling elsewhere.
+document.addEventListener("wheel",function(e){if(!isDesktop()||e.defaultPrevented||e.ctrlKey||e.target.closest(".library-date-tabs,input,textarea,select,.player-stage"))return;var delta=e.deltaY;if(!delta||Math.abs(e.deltaX)>Math.abs(delta))return;for(var n=e.target;n&&n!==document.body;n=n.parentElement){if(n.scrollWidth-n.clientWidth<3)continue;var css=getComputedStyle(n);if(!/auto|scroll/.test(css.overflowX))continue;var old=n.scrollLeft,amount=delta*(e.deltaMode===1?16:e.deltaMode===2?n.clientWidth:1);n.scrollLeft+=amount;if(Math.abs(old-n.scrollLeft)>.5){e.preventDefault();return;}}},{passive:false});

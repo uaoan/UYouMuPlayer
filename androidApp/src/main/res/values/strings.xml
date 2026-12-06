@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">优幕</string>
+    <string name="shortcut_search">搜索影视</string>
+    <string name="shortcut_downloads">下载管理</string>
 </resources>

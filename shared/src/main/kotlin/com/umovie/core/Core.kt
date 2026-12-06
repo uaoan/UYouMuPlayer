@@ -14,15 +14,17 @@ class Core(dataDir: File, val platformName: String) {
     val danmaku = Danmaku(runtime, modules, store)
     val downloads: DownloadCenter
     private val lan: LanTransfer
+    private val watch: LanTransfer
     private val dlna= DlnaController(proxy)
 
     init {
         proxy.start()
         downloads = DownloadCenter(store,runtime,proxy)
         lan = LanTransfer(store,downloads,platformName)
+        watch = LanTransfer(store,downloads,platformName,39453,true,proxy)
     }
-    fun stopLan(){lan.close()}
-    fun close(){lan.close();dlna.close();downloads.close();proxy.close()}
+    fun stopLan(){lan.close();watch.close()}
+    fun close(){lan.close();watch.close();dlna.close();downloads.close();proxy.close()}
 
     fun dispatch(method: String, paramsJson: String): String {
         return try {
@@ -49,6 +51,15 @@ class Core(dataDir: File, val platformName: String) {
                 return o
             }
 
+            "watch.start" -> return watch.start()
+            "watch.poll" -> return watch.watchPoll()
+            "watch.discover" -> return watch.discover(p.optString("ip"))
+            "watch.connect" -> return watch.send(JSONObject().put("peer",p.getString("peer")).put("kind","watch"))
+            "watch.confirm" -> return watch.confirm(p)
+            "watch.publish" -> return watch.watchPublish(p)
+            "watch.media" -> return watch.watchMedia(p)
+            "watch.releaseMedia" -> {watch.releaseMedia();return true}
+            "watch.stop" -> {watch.close();return true}
             "lan.start" -> return lan.start()
             "lan.status" -> return lan.status()
             "lan.discover" -> return lan.discover(p.optString("ip"))

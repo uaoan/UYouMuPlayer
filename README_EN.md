@@ -1,164 +1,169 @@
-<div align="center">
+![UYouMuPlayer Icon](desktopApp/src/main/resources/youmu-icon.png)
+# UYouMuPlayer
 
-<img src="desktopApp/src/main/resources/youmu-icon.png" width="96" alt="YouMu icon" />
+**Free Source · Cross-platform Media Player (Android / Windows)**
 
-# YouMu (UYouMuPlayer)
+Install sources and start watching, a consistent lightweight viewing experience across both platforms.
 
-**Bring-your-own-source · Cross-platform video player (Android / Windows)**
-
-Install a source, press play — one consistent, lightweight experience on both platforms.
-
-[![Platform](https://img.shields.io/badge/Platform-Android%20%7C%20Windows-blue)](#build--run)
+[![Platform](https://img.shields.io/badge/Platform-Android%20%7C%20Windows-blue)](#Build-and-Run)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.1.20-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org/)
 [![Compose](https://img.shields.io/badge/Compose%20Multiplatform-1.8.0-4285F4)](https://www.jetbrains.com/compose-multiplatform/)
-[![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-3DDC84?logo=android&logoColor=white)](#build--run)
+[![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-3DDC84?logo=android&logoColor=white)](#Build-and-Run)
 
 [简体中文](README.md) | **English**
 
-</div>
-
 ---
 
-## Overview
+## Introduction
 
-YouMu is a video player for **Android** and **Windows**. It **ships with no video content whatsoever**. Instead, it aggregates online resources through user-installable "video sources" (an API manifest + JS rules): install from the online repository with one click, import a local file, or paste a configuration directly. Installed sources take effect immediately, with version checking and update reminders.
+UYouMuPlayer is a cross-platform media player for **Android** and **Windows**. It does **not** embed or provide any media content itself. Instead, it aggregates online resources through freely installable "video sources" (API interfaces + JS rules). Sources can be installed with one click from online repositories, imported from local files, or entered directly in the editor. Installed sources take effect immediately, with support for source version detection and update reminders.
 
-The entire UI and player are built with **HTML + CSS + JS**, running inside a native WebView and bridged to a Kotlin core, delivering native-like interaction and motion. Android and Windows share the same frontend pages and the same Kotlin core logic, so the experience is identical on both platforms.
+The entire interface and player are implemented in **HTML + CSS + JS**, running inside a native WebView and bridged to the Kotlin native layer to deliver near-native interactions and animations. Android and Windows share the same frontend pages and the same core Kotlin logic, ensuring a fully consistent experience on both platforms.
 
-> ⚠️ This project is for learning and technical research only. All video content comes from third-party sources installed by the user. Follow your local laws and regulations, and only access or cache content you are entitled to watch and save. See the [Disclaimer](#disclaimer).
+> 
+> ⚠️ This project is for learning and technical research only. All media content comes from third-party video sources installed by the user. Please comply with local laws and regulations, and only access and cache content that you have the right to view and save. See the [Disclaimer](#Disclaimer) for details.
 
-## Sponsorship & Donations
+## Sponsorship and Donation
 
-YouMu is an open-source project maintained by a single developer, free forever with no built-in paid features. If it helps you, feel free to buy the author a coffee by scanning the QR codes below. Donations are entirely voluntary, do not unlock or affect any feature, and go toward ongoing development and server maintenance.
+UYouMuPlayer is an open-source project maintained by an individual. It is permanently free and contains no paid features. If you find it helpful, you may scan the code to buy the developer a coffee. Donations are completely voluntary; they do not unlock features or affect functionality in any way. All proceeds will go toward ongoing application development and server maintenance.
 
-<div align="center">
-  <img src="ui/wechat-pay.png" width="180" alt="WeChat Pay" />
-  &nbsp;&nbsp;
-  <img src="ui/alipay-pay.jpg" width="180" alt="Alipay" />
-</div>
+  ![WeChat Payment QR Code](ui/wechat-pay.png)
+    
+  ![Alipay QR Code](ui/alipay-pay.jpg)
 
-## Screenshots
+## Interface Preview
 
 ### Windows Desktop
 
-| Home · Category poster wall | Details · Resume / Favorite / Cache |
-| :---: | :---: |
-| ![Windows home](screenshots/desktop-home.png) | ![Windows details](screenshots/desktop-detail.png) |
+| Home Page · Category Poster Wall | Media Details · Resume / Favorite / Cache |
+| --- | --- |
+| ![Windows Home](images/windows/01.png) | ![Windows Details](images/windows/03.png) |
 
-| Player · Episode sidebar | Watch history |
-| :---: | :---: |
-| ![Windows player](screenshots/desktop-player.png) | ![Windows history](screenshots/desktop-history.png) |
+| Player · Sidebar Episode Selection | Playback History |
+| --- | --- |
+| ![Windows Player](images/windows/04.png) | ![Windows Playback History](images/windows/05.png) |
 
-| Settings | Downloads · Local media library |
-| :---: | :---: |
-| ![Windows settings](screenshots/desktop-settings.png) | ![Windows downloads](screenshots/desktop-downloads.png) |
+| Search Center | Application Settings |
+| --- | --- |
+| ![Windows Search](images/windows/02.png) | ![Windows Settings](images/windows/07.png) |
 
-### Android
+| Watch Together |
+| --- |
+| ![Windows Watch Together](images/windows/06.png) |
 
-| Home | Player | History | Favorites | Settings |
-| :---: | :---: | :---: | :---: | :---: |
-| ![Android home](screenshots/android-home.jpg) | ![Android player](screenshots/android-player.jpg) | ![Android history](screenshots/android-history.jpg) | ![Android favorites](screenshots/android-favorites.jpg) | ![Android settings](screenshots/android-settings.jpg) |
+### Android Mobile
+
+| Home Page | Playback Page | Playback History | Search | Settings | Details | Download Center |
+| --- | --- | --- | --- | --- | --- | --- |
+| ![Android Home](images/android/01.jpg) | ![Android Playback](images/android/04.jpg) | ![Android History](images/android/05.jpg) | ![Android Search](images/android/02.jpg) | ![Android Settings](images/android/07.jpg) | ![Android Details](images/android/03.jpg) | ![Android Download Center](images/android/06.jpg) |
 
 ## Features
 
 ### Video Source Management
-- **Online repository**: browse available sources from a remote index and install with one click; refresh, retry, and installed-state markers
-- **Local / paste install**: import local files or paste a configuration directly
-- **Strict install verification**: manifest ID and version must match the index; per-file SHA-256 checks; rejects tampering and silent downgrades
-- **Lifecycle management**: enable / disable, edit, drag to reorder, search, multi-select delete, delete all
-- **Version updates**: detects differences between installed sources and the repository, prompts to update; reinstall/downgrade only with explicit user confirmation
-- **Source accounts**: login support for sources that require it (account panel, slider puzzle captcha, guest registration, logout)
 
-### Browsing & Search
-- Category navigation + dynamic filters (region / year / etc., declared by each source)
-- Adaptive poster grid: three columns on phones, more equal-width columns on wide screens
-- Global search; title details with synopsis, tags, episodes, and multiple playback lines
+- **Online Repository Installation**: Browse available sources from remote indexes and install them with one click. Supports refresh, retry, and installed status marking.
+- **Local / Editor Installation**: Import local files or paste configurations directly for installation.
+- **Strict Installation Validation**: Manifest ID, index ID, and version must match. Every file is verified with SHA-256 checksums to reject tampering and silent downgrades.
+- **Source Lifecycle Management**: Enable / disable, edit, drag to reorder, search, multi-select delete, and bulk delete.
+- **Version Updates**: Automatically detect version differences between installed sources and the repository and prompt for updates. Sources can be reinstalled from the index after explicit user confirmation.
+- **Source Account Login**: Support sources requiring login (account panel, slider captcha, guest registration, logout).
+
+### Browsing and Search
+
+- Category navigation + category filters (source / region / year, etc., dynamically generated from filters declared by the source).
+- Adaptive poster grid: three columns on mobile, with additional equal-width columns automatically added on wide screens.
+- Global search and media details (summary, tags, episodes, multiple playback routes).
 
 ### Player
-- **Gestures**: horizontal swipe to seek, left-side vertical swipe for brightness, right-side for volume
-- **Playback speed**: multiple presets + hold-to-speed-up (release to restore)
-- Aspect ratio switching, sleep timer, skip intro/outro, screen lock
-- Episode and line switching, seek-bar scrubbing preview
-- **Resume playback**: per-episode position memory — leave and come back right where you stopped
-- **Danmaku**: toggle, styling, Dandanplay matching
-- **Multiple playback engines**:
-  - Android: WebView (default) / ExoPlayer (Media3, software/hardware decoding switch, HLS)
-  - Windows: WebView2 (default) / mpv / EasyPlayer extension engines (bring your own binaries, see build notes)
-- **Picture & audio enhancement**: sharpening, Anime4K-lite upscaling (non-AI approximation), Android equalizer / loudness enhancer, color filters (options reflect actual engine capabilities)
 
-### Caching & Downloads
-- Download manager: pause / resume / delete tasks, live progress and throughput
-- **Play while downloading**: completed contiguous HLS segments are published as a playable event playlist
-- Local media library: completed collection management, offline playback, cache path view / open folder
-- Android SAF export (completed media files only)
+- **Gesture Controls**: Swipe left or right to adjust progress, swipe up or down on the left side to adjust brightness, swipe up or down on the right side to adjust volume.
+- **Playback Speed**: Multiple speed presets plus temporary speed boost on long press (resets on release).
+- Aspect ratio switching, sleep timer, skip opening and ending credits, screen lock.
+- Episode selection and playback route switching, progress bar preview on drag.
+- **Playback Resume**: Record playback position for each episode and resume where you left off.
+- **Danmaku**: Toggle, style adjustment, DanDanPlay matching.
+- **Multiple Playback Engines**:
+  - Android: WebView (default) / ExoPlayer (Media3, supports software / hardware decoding switching and HLS).
+  - Windows: WebView2 (default) / mpv / EasyPlayer extension engines (you must prepare the distribution binaries yourself; see build instructions).
+- **Image Enhancement**: Sharpening, Anime4K-lite super-resolution (non-AI approximation algorithm), Android equalizer / loudness enhancement, color filters (available capabilities depend on the engine).
+
+### Caching and Download
+
+- Download management: pause / resume / cancel tasks, real-time progress and speed display.
+- **Play While Downloading**: Completed continuous HLS segments are immediately exposed as a playable playlist.
+- Local Media Library: manage completed collections, offline playback, view / open cache directories.
+- Android SAF file export (only exposes completed media files).
 
 ### Casting
-- DLNA TV casting with playback control
-- Media requiring custom headers is served through a temporary LAN relay restricted to the selected TV's IP (media paths only, session-isolated)
+
+- DLNA TV casting and casting control.
+- Media requiring custom headers can be accessed via a temporary local network relay restricted to the TV IP (media path only, isolated sessions).
 
 ### Data Management
-- **History / favorites**: search, edit, drag to reorder, delete one, clear all
-- **Backup & restore**: history, favorites, and per-episode progress in a unified JSON backup; local snapshots, file import/export, copy/paste as text, HTTPS import/upload; merge or overwrite modes
-- **LAN transfer (YouMu-LAN-2)**: automatic device discovery on the same LAN, manual verification of an 8-digit pairing code, ECDH P-256 + AES-256-GCM encrypted channel; transfer viewing data and copy/migrate cached media, with pausable/resumable/stoppable tasks and live byte/rate display
 
-### Settings
-- **Content**: video sources, download manager, data management
-- **Playback**: player settings (speed / gestures / decoding / enhancement / sleep timer, etc.), cast control, danmaku settings, hotkey customization (Windows — single keys or chords, extra mouse buttons supported)
-- **Appearance**: theme switching
-- **Other**: minimize to tray on close (Windows), announcements & update check, about
+- **Playback History / Favorites**: search, edit, drag to reorder, delete individual entries, clear all.
+- **Backup and Restore**: unified JSON backup for history, favorites, and per-episode progress. Supports local snapshots, file import and export, text copy and paste, HTTPS import / upload, with merge or overwrite modes.
+- **LAN Transfer (YouMu-LAN-2)**: automatic device discovery on the same local network, manual verification with an 8-digit pairing code, ECDH P-256 + AES-256-GCM encrypted channel. Supports transferring viewing data and copying / migrating caches. Tasks can be paused, resumed, or stopped with real-time byte count and transfer speed.
 
-## Source Code Layout
+### Settings Center
+
+- **Content**: video sources, download management, data management.
+- **Playback**: playback settings (speed / gestures / decoding / image enhancement / sleep timer, etc.), casting control, danmaku settings, shortcut settings (Windows, custom single keys or combinations, supporting mouse side buttons).
+- **Appearance**: theme switching.
+- **Others**: minimize to tray on close (Windows), announcements and version checks, about page.
+
+## Source Code Structure
 
 ```
 UYouMuPlayer/
-├── shared/                  # Kotlin core shared by both platforms (com.umovie.core)
+├── shared/                  # Shared Kotlin core for both platforms (com.umovie.core)
 │   └── src/main/kotlin/com/umovie/core/
 │       ├── Core.kt / HostApi.kt        # JS ↔ native bridge contract (API-1)
-│       ├── ModuleStore.kt              # source repository, install, verification, version policy
-│       ├── ModuleRuntime.kt            # source JS rule runtime (Rhino / QuickJS)
-│       ├── QuickJsHost.kt / JsCompat.kt# QuickJS backend & JS compatibility rewriting
-│       ├── Store.kt                    # history, favorites, progress, settings persistence
-│       ├── DownloadCenter.kt           # cache download task center
-│       ├── HlsCachePlan.kt / HlsPartialPlaylist.kt  # HLS caching & play-while-downloading
-│       ├── LanTransfer.kt / LanWire.kt / LanFlow.kt # encrypted LAN transfer
-│       ├── LanCachePolicy.kt           # cache copy/migrate safety policy
-│       ├── CastRelay.kt / CastRoutes.kt / DlnaController.kt  # casting & relay
-│       ├── Danmaku.kt                  # danmaku fetching & matching
-│       ├── ProxyServer.kt / Http.kt    # local media proxy & OkHttp networking
-│       ├── AppTransfer.kt              # announcements, update check, backup transfer
-│       ├── HgPackage.kt / HgCrypto.kt  # experimental HG protocol adapter
-│       └── VersionPolicy.kt / ModuleFilePolicy.kt   # version & file verification policies
-├── ui/                      # frontend shared by both platforms (HTML + CSS + JS)
-│   ├── index.html / app.css            # page skeleton & all styles
-│   ├── core.js                         # bridge wrapper, shared state
-│   ├── pages.js                        # home / search / details / history / favorites / settings
+│       ├── ModuleStore.kt              # Video source repository, installation, validation, version policy
+│       ├── ModuleRuntime.kt            # Source JS rule runtime (Rhino / QuickJS)
+│       ├── QuickJsHost.kt / JsCompat.kt# QuickJS backend and JS compatibility rewrites
+│       ├── Store.kt                    # Persistence for history, favorites, progress, settings
+│       ├── DownloadCenter.kt           # Cache and download task center
+│       ├── HlsCachePlan.kt / HlsPartialPlaylist.kt  # HLS caching and play-while-downloading
+│       ├── LanTransfer.kt / LanWire.kt / LanFlow.kt # Encrypted LAN transfer
+│       ├── LanCachePolicy.kt           # Security policy for cache copy / migration
+│       ├── CastRelay.kt / CastRoutes.kt / DlnaController.kt  # Casting and relay
+│       ├── Danmaku.kt                  # Danmaku retrieval and matching
+│       ├── ProxyServer.kt / Http.kt    # Local media proxy and OkHttp network layer
+│       ├── AppTransfer.kt              # Announcements, version checks, backup transfer
+│       ├── HgPackage.kt / HgCrypto.kt  # Experimental HG protocol adaptation
+│       └── VersionPolicy.kt / ModuleFilePolicy.kt   # Version and file validation policy
+├── ui/                      # Shared frontend for both platforms (HTML + CSS + JS)
+│   ├── index.html / app.css            # Page skeleton and all styles
+│   ├── core.js                         # Bridge wrapper and global state
+│   ├── pages.js                        # Home / search / details / history / favorites / settings pages
 │   ├── player.js                       # HTML player (gestures, speed, episodes, danmaku…)
-│   ├── cast.js / lan-transfer.js       # casting & LAN transfer UI
-│   ├── data-app.js                     # data management (backup / import / export)
-│   ├── anime4k.js / hls.min.js         # picture enhancement & HLS playback
-│   └── easy-adapter.js                 # EasyPlayer engine adapter
+│   ├── cast.js / lan-transfer.js       # Casting and LAN transfer UI
+│   ├── data-app.js                     # Data management (backup / import export)
+│   ├── anime4k.js / hls.min.js         # Image enhancement and HLS playback
+│   └── easy-adapter.js                 # EasyPlayer engine adaptation
 ├── androidApp/              # Android shell (Jetpack Compose + WebView)
 │   └── src/main/java/com/umovie/app/
-│       ├── MainActivity.kt             # Compose host & WebView bridge
+│       ├── MainActivity.kt             # Compose host and WebView bridge
 │       ├── NativePlayback.kt           # ExoPlayer / Media3 native playback
-│       ├── CacheService.kt             # foreground download service
+│       ├── CacheService.kt             # Foreground download service
 │       └── CacheDocuments.kt           # SAF cache file export
 ├── desktopApp/              # Windows shell (Compose Desktop + SWT WebView2)
 │   └── src/main/kotlin/com/umovie/desktop/
-│       ├── Main.kt                     # window, tray, single instance
+│       ├── Main.kt                     # Window, tray, single instance
 │       ├── DesktopBridge.kt            # WebView2 bridge
 │       ├── MpvPlayback.kt              # mpv JSON IPC extension engine
-│       ├── ModuleTest.kt               # headless module-engine self-test
-│       └── SourceAudit.kt              # manual source diagnostic task
+│       ├── ModuleTest.kt               # Headless module engine self-test
+│       └── SourceAudit.kt              # Manual source diagnosis tasks
 ├── screenshots/             # README screenshots
 └── tests/                   # JS / Kotlin / browser regression test records
 ```
 
-**Architecture note**: the frontend never touches the network or disk directly. Everything goes through the `HostApi` bridge into the Kotlin core (OkHttp requests, source rule execution, persistence, downloads, encrypted transfer), keeping behavior identical across platforms with a clear security boundary.
+**Architecture Notes**: Frontend pages do not access the network or disk directly. All operations go through the `HostApi` bridge to the Kotlin core (OkHttp requests, source rule execution, data persistence, downloads, encrypted transfers). This ensures consistent behavior on both platforms and a clear security boundary.
 
-## Build & Run
+## Build and Run
 
-### Requirements
+### Environment Requirements
 
 | Dependency | Version |
 | --- | --- |
@@ -166,58 +171,58 @@ UYouMuPlayer/
 | Gradle | 8.11+ (tested with 8.14) |
 | Android SDK | compileSdk 35 / minSdk 26 |
 | Kotlin / Compose | 2.1.20 / 1.8.0 |
-| Windows runtime | WebView2 Runtime (preinstalled on most Win10/11) |
+| Windows Runtime | WebView2 Runtime (usually included with Win10 / Win11) |
 
-### Common commands
+### Common Commands
 
-```powershell
-# Run the desktop app in debug mode
+```
+# Run desktop app for debugging
 gradle :desktopApp:run
 
-# Android release APK (signing config required, see below)
+# Build Android release package (signature configuration required, see below)
 gradle :androidApp:assembleRelease
 
-# Windows EXE installer (setup wizard + desktop shortcut + Start menu)
+# Build Windows EXE installer (setup wizard + desktop shortcut + start menu entry)
 gradle :desktopApp:packageExe
 
-# Module-engine self-test
+# Run module engine self-test
 gradle :desktopApp:moduleTest
 ```
 
-### Android signing
+### Android Signing
 
-Signing credentials are not committed. Create `keystore.properties` in the repository root (excluded by `.gitignore`):
+Signing information is not committed to the repository. Create `keystore.properties` in the repository root (excluded by `.gitignore`):
 
-```properties
+```
 storeFile=release.keystore
 storePassword=your-password
 keyAlias=your-alias
 keyPassword=your-password
 ```
 
-Without this file the release build is unsigned; everything else still works.
+If this file is missing, the release build will remain unsigned, and all other functionality remains unaffected.
 
-### Windows extension engines
+### Windows Extension Engines
 
-The default WebView2 engine works out of the box. For mpv / EasyPlayer you must provide **legal, complete** distribution components and licenses yourself, place them under `desktopApp/bundled-resources/windows-x64/engines/` (see the README there), then build with:
+The default WebView2 engine works out of the box. For mpv / EasyPlayer engines, you must provide legitimate, complete distribution binaries and licenses yourself and place them under `desktopApp/bundled-resources/windows-x64/engines/` (see the README inside that folder). Then run:
 
-```powershell
+```
 gradle :desktopApp:packageExe -PrequireBundledEngines=true
 ```
 
-## Source Protocol
+## Video Source Protocol
 
-- Standard sources follow the **API-1 contract**: `manifest.json` (metadata / categories / version) + `main.js` (CommonJS rules exporting catalog, search, detail, and playback-resolution methods), executed by Rhino with a QuickJS fallback.
-- Experimental basic HG protocol adaptation (`HgPackage.kt`) — **not a full port**; only trusted, structurally valid packages are accepted.
-- Repository indexes and files are fetched over HTTPS and verified. Only install sources you trust.
+- Standard sources follow the **API-1 contract**: `manifest.json` (metadata / categories / version) + `main.js` (CommonJS rules exporting methods for categories, catalogs, search, details, playback parsing, etc.). Execution uses Rhino, with a fallback to QuickJS on failure.
+- Experimental basic support for the HG protocol (`HgPackage.kt`). This is **not a full port** and only accepts trusted, well-formed packages.
+- Source repository indexes and files are downloaded over HTTPS and validated. Only install video sources from trusted providers.
 
 ## Disclaimer
 
-- This project is an open-source player shell and source-loading framework. It **does not store, provide, or distribute any video content**; all content comes from third-party sources installed by the user.
-- Posters, frames, and any watermarks/ads visible inside the screenshots originate from third-party sources, are unrelated to this project, and do not represent its views.
-- Users must comply with local laws and copyright requirements, and only access, cache, or transfer content they are entitled to use. This project provides no DRM or paywall circumvention.
+- This project is an open-source player shell and source loading framework. It **does not store, provide, or distribute any media content**. All content comes from third-party sources installed by the user.
+- Media posters, footage, and any watermarks or advertisements visible in screenshots originate from third-party sources and are unrelated to this project and do not represent its stance.
+- Users must comply with local laws and copyright requirements and only access, cache, and transfer content that they are authorized to use. This project does not provide any DRM or payment circumvention mechanisms.
 - Any disputes or liabilities arising from the use of third-party sources are the sole responsibility of the user.
 
 ## License
 
-No open-source license has been selected yet. Please add a `LICENSE` file before the first public release.
+This project has not yet been assigned an open-source license. Please add a `LICENSE` file before official release.

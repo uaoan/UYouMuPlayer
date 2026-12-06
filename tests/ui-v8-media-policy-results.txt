@@ -1,0 +1,3 @@
+PASS peer-bound MP4/HLS grant validation and 9 invalid URLs/IDs
+PASS HLS segment mapping and cross-cache scope rejection
+PASS real local cache sidecars tolerated, external HLS references rejected

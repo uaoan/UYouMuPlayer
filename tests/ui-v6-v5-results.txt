@@ -1,0 +1,37 @@
+PASS Android package, build code, Windows package and shared update version
+PASS windows app version displayed from host fixture
+PASS windows drag from arbitrary panel body
+PASS windows drag from button without triggering completion
+PASS windows select-all mode enabled
+PASS windows continuous selection home
+PASS windows continuous selection history
+PASS windows continuous selection settings
+PASS windows custom display dropdown no native select
+PASS windows dropdown selection retained
+PASS windows custom icon preview dropdown
+PASS windows custom icon selection
+PASS windows apply actual component style
+PASS windows disable all mode restores regular navigation
+PASS default right mouse shortcut in real settings
+PASS custom shortcut saved via settings
+PASS old right mouse binding no longer toggles
+PASS new keyboard binding toggles all mode
+PASS new binding toggles off
+PASS right mouse toggles all mode
+PASS right mouse toggles off
+PASS shortcut inactive outside editor
+PASS windows no uncaught JS errors []
+PASS android app version displayed from host fixture
+PASS android drag from arbitrary panel body
+PASS android drag from button without triggering completion
+PASS android select-all mode enabled
+PASS android continuous selection home
+PASS android continuous selection history
+PASS android continuous selection settings
+PASS android custom display dropdown no native select
+PASS android dropdown selection retained
+PASS android custom icon preview dropdown
+PASS android custom icon selection
+PASS android apply actual component style
+PASS android disable all mode restores regular navigation
+PASS android no uncaught JS errors []

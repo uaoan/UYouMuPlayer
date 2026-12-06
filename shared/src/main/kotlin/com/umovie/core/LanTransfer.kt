@@ -12,15 +12,18 @@ import java.util.concurrent.TimeUnit
 /** User-initiated, short-lived LAN transfer. The listener is only active while the transfer UI is open.
  * UDP is discovery only; native TCP carries encrypted frames (not a general HTTP/JS bridge).
  * No automatic acceptance; both users verify the same code before any media or viewing records leave the device. */
-internal class LanTransfer(private val store:Store,private val downloads:DownloadCenter,platform:String,private val discoveryPort:Int=DISCOVERY_PORT):AutoCloseable {
+internal class LanTransfer(private val store:Store,private val downloads:DownloadCenter,platform:String,private val discoveryPort:Int=DISCOVERY_PORT,private val watchOnly:Boolean=false,private val watchProxy:ProxyServer?=null):AutoCloseable {
     companion object {const val DISCOVERY_PORT=39452;private const val MAX_CACHE=1024L*1024*1024*1024;private const val MAX_COVER=8L*1024*1024;private const val MAGIC="YouMu-LAN-2"}
+    private val magic=if(watchOnly) "YouMu-WATCH-1" else MAGIC
     private val deviceId=UUID.randomUUID().toString();private val deviceName="优幕 · ${if(platform=="android")"Android" else "Windows"} · ${deviceId.take(4)}"
     private data class Peer(val id:String,val name:String,val address:InetAddress,val port:Int,val time:Long)
     private val peers=ConcurrentHashMap<String,Peer>()
     @Volatile private var server:ServerSocket?=null;@Volatile private var udp:DatagramSocket?=null
     private class Job(val socket:Socket,val direction:String){
         val id=UUID.randomUUID().toString();val decision=CompletableFuture<Boolean>();@Volatile var replace=false;@Volatile var cancelled=false;@Volatile var finished=false;@Volatile var deleted=false
-        val flow=LanFlow();private val meter=PlaybackMeter();private val meterId=meter.open()
+        var watchRelay:CastRelay?=null;var watchShared:JSONObject?=null;var watchRemote:JSONObject?=null
+        @Synchronized fun closeWatchRelay(){watchRelay?.close();watchRelay=null;watchShared=null}
+        val watchOut=java.util.concurrent.LinkedBlockingQueue<String>(128);val watchIn=java.util.concurrent.LinkedBlockingQueue<String>(128);val flow=LanFlow();private val meter=PlaybackMeter();private val meterId=meter.open()
         @Synchronized fun progress(n:Long,total:Long){meter.add(meterId,n.toInt());set("received" to total)}
         fun snapshot():JSONObject=JSONObject(state.toString()).put("paused",state.optString("phase")=="transfer"&&flow.paused).put("remotePaused",state.optString("phase")=="transfer"&&flow.remotePaused).put("speed",if(flow.paused||flow.remotePaused||state.optString("phase")!="transfer")0L else meter.rate(meterId)?:0L).put("finished",finished)
         @Volatile var state=JSONObject().put("phase","connecting").put("direction",direction).put("session",id)
@@ -28,7 +31,7 @@ internal class LanTransfer(private val store:Store,private val downloads:Downloa
     }
     @Volatile private var job:Job?=null
     private val records=LinkedHashMap<String,Job>()
-    init {store.file("lan-send").deleteRecursively();store.file("lan-receive").deleteRecursively()}
+    init {if(!watchOnly){store.file("lan-send").deleteRecursively();store.file("lan-receive").deleteRecursively()}}
     private fun local(a:InetAddress)=a is Inet4Address&&(a.isSiteLocalAddress||a.isLinkLocalAddress)&&!a.isLoopbackAddress
     private fun thread(name:String,block:()->Unit)=Thread(block,name).apply{isDaemon=true;start()}
     @Synchronized fun start():JSONObject {
@@ -39,8 +42,8 @@ internal class LanTransfer(private val store:Store,private val downloads:Downloa
             u.reuseAddress=false;u.broadcast=true;u.bind(InetSocketAddress(discoveryPort));server=s;udp=u
             thread("youmu-lan-discover") {val buf=ByteArray(4096);while(!u.isClosed){try{
                 val p=DatagramPacket(buf,buf.size);u.receive(p);if(!local(p.address))continue
-                val q=JSONObject(String(p.data,p.offset,p.length,Charsets.UTF_8));if(q.optString("magic")!=MAGIC||q.optString("op")!="find"||q.optString("id")==deviceId)continue
-                val response=JSONObject().put("magic",MAGIC).put("op","device").put("id",deviceId).put("name",deviceName).put("port",s.localPort).toString().toByteArray()
+                val q=JSONObject(String(p.data,p.offset,p.length,Charsets.UTF_8));if(q.optString("magic")!=magic||q.optString("op")!="find"||q.optString("id")==deviceId)continue
+                val response=JSONObject().put("magic",magic).put("op","device").put("id",deviceId).put("name",deviceName).put("port",s.localPort).toString().toByteArray()
                 u.send(DatagramPacket(response,response.size,p.address,p.port))
             }catch(_:Exception){if(u.isClosed)break}}}
             thread("youmu-lan-accept") {while(!s.isClosed){try{val socket=s.accept();if(!local(socket.inetAddress)){socket.close();continue};val j=claim(socket,"receive");if(j==null){socket.close();continue};thread("youmu-lan-receive"){run(j){receive(j)}}}catch(_:Exception){if(s.isClosed)break}}}
@@ -53,37 +56,37 @@ internal class LanTransfer(private val store:Store,private val downloads:Downloa
     }
     @Synchronized fun status():JSONObject=(job?.let{if(!it.deleted)it.snapshot()else if(!it.finished)JSONObject().put("phase","stopping").put("finished",false)else null}?:JSONObject().put("phase","idle")).put("listening",server?.isClosed==false).put("deviceName",deviceName).put("addresses",JSONArray(addresses())).put("tasks",JSONArray(records.values.filter{!it.deleted}.map{it.snapshot()}))
     private fun addresses():List<String> = runCatching{java.util.Collections.list(NetworkInterface.getNetworkInterfaces()).filter{it.isUp&&!it.isLoopback}.flatMap{java.util.Collections.list(it.inetAddresses)}.filter{local(it)}.mapNotNull{it.hostAddress}.distinct()}.getOrDefault(emptyList())
-    fun discover(ip:String="",targetPort:Int=DISCOVERY_PORT):JSONArray{
+    fun discover(ip:String="",targetPort:Int=discoveryPort):JSONArray{
         start();val targets=LinkedHashSet<InetAddress>();if(ip.isNotBlank()){
             require(ip.matches(Regex("[0-9]{1,3}(\\.[0-9]{1,3}){3}"))){"请输入设备的 IPv4 地址"};val a=InetAddress.getByName(ip);require(local(a)){"仅支持局域网 IP"};targets.add(a)
         }else{targets.add(InetAddress.getByName("255.255.255.255"));runCatching{java.util.Collections.list(NetworkInterface.getNetworkInterfaces()).filter{it.isUp&&!it.isLoopback}.flatMap{it.interfaceAddresses}.mapNotNull{it.broadcast}.forEach{targets.add(it)}}}
         val now=System.currentTimeMillis();peers.entries.removeIf{now-it.value.time>30_000}
         DatagramSocket().use{d->d.broadcast=true;d.soTimeout=250
-            val q=JSONObject().put("magic",MAGIC).put("op","find").put("id",deviceId).toString().toByteArray()
+            val q=JSONObject().put("magic",magic).put("op","find").put("id",deviceId).toString().toByteArray()
             repeat(2){targets.forEach{a->runCatching{d.send(DatagramPacket(q,q.size,a,targetPort))}};val until=System.nanoTime()+750_000_000L;while(System.nanoTime()<until){try{
                 val p=DatagramPacket(ByteArray(4096),4096);d.receive(p);if(!local(p.address))continue
                 val r=JSONObject(String(p.data,p.offset,p.length,Charsets.UTF_8));val id=r.optString("id");val port=r.optInt("port")
-                if(r.optString("magic")==MAGIC&&r.optString("op")=="device"&&id!=deviceId&&id.length==36&&port in 1024..65535)peers[id]=Peer(id,r.optString("name").take(80),p.address,port,System.currentTimeMillis())
+                if(r.optString("magic")==magic&&r.optString("op")=="device"&&id!=deviceId&&id.length==36&&port in 1024..65535)peers[id]=Peer(id,r.optString("name").take(80),p.address,port,System.currentTimeMillis())
             }catch(_:SocketTimeoutException){}catch(_:Exception){}}}
         }
         return JSONArray(peers.values.filter{System.currentTimeMillis()-it.time<30_000}.sortedBy{it.name}.map{JSONObject().put("id",it.id).put("name",it.name).put("address",it.address.hostAddress)})
     }
     fun send(p:JSONObject):JSONObject{
         start();val peer=peers[p.getString("peer")]?.takeIf{System.currentTimeMillis()-it.time<30_000}?:error("请重新搜索设备")
-        val kind=p.getString("kind");require(kind in listOf("viewing","cache","layout"));val migrate=kind=="cache"&&p.optBoolean("migrate")
+        val kind=p.getString("kind");require(if(watchOnly)kind=="watch" else kind in listOf("viewing","cache","layout"));val migrate=kind=="cache"&&p.optBoolean("migrate")
         val ids=p.optJSONArray("ids")?.let{a->(0 until a.length()).map{a.getString(it)}}?:emptyList()
         val entries=if(kind=="cache")downloads.lanSnapshot(ids)else emptyList()
         val data=when(kind){"viewing"->store.exportViewingData().toString().toByteArray(Charsets.UTF_8);"layout"->store.exportLayout().toString().toByteArray(Charsets.UTF_8);else->ByteArray(0)}
         require(data.size<=AppTransfer.MAX_BACKUP){"备份超过 8 MB"}
         val socket=Socket();val j=claim(socket,"send")?:run{socket.close();error("已有传输正在进行")};j.set("peer" to peer.name,"kind" to kind,"migrate" to migrate)
-        thread("youmu-lan-send"){run(j){socket.connect(InetSocketAddress(peer.address,peer.port),5000);transmit(j,kind,entries,data,ids,migrate)}}
+        thread("youmu-lan-send"){run(j){socket.connect(InetSocketAddress(peer.address,peer.port),5000);if(kind=="watch")watchSend(j)else transmit(j,kind,entries,data,ids,migrate)}}
         return status()
     }
     fun confirm(p:JSONObject):Boolean{
         val j=job?:error("没有待确认的连接");require(j.id==p.getString("session")&&j.state.optString("phase")=="verify"){"连接已失效"}
         j.replace=p.optBoolean("replace");j.decision.complete(p.optBoolean("accept"));return true
     }
-    private fun cancelJob(j:Job){if(j.finished||j.state.optString("phase") in listOf("done","error","cancelled"))return;j.cancelled=true;j.flow.cancel();j.decision.complete(false);runCatching{j.socket.close()}}
+    private fun cancelJob(j:Job){if(j.finished||j.state.optString("phase") in listOf("done","error","cancelled"))return;j.cancelled=true;j.closeWatchRelay();j.flow.cancel();j.decision.complete(false);runCatching{j.socket.close()}}
     @Synchronized fun cancel(){job?.let{cancelJob(it)}}
     @Synchronized fun action(p:JSONObject):JSONObject {
         val all=p.optBoolean("all");val action=p.getString("action")
@@ -97,7 +100,7 @@ internal class LanTransfer(private val store:Store,private val downloads:Downloa
         return status()
     }
     @Synchronized override fun close(){cancel();runCatching{server?.close()};runCatching{udp?.close()};server=null;udp=null;peers.clear()}
-    private fun run(j:Job,fn:()->Unit){try{j.socket.use{it.soTimeout=120000;it.tcpNoDelay=true;fn()}}catch(e:Throwable){j.set("phase" to if(j.cancelled)"cancelled" else "error","message" to if(j.cancelled)"已停止；未确认迁移的原始文件不会删除" else (e.message?:"连接失败").take(400))}finally{j.finished=true;synchronized(this){if(job===j&&j.deleted)job=null}}}
+    private fun run(j:Job,fn:()->Unit){try{j.socket.use{it.soTimeout=120000;it.tcpNoDelay=true;fn()}}catch(e:Throwable){j.set("phase" to if(j.cancelled)"cancelled" else "error","message" to if(j.cancelled)"已停止；未确认迁移的原始文件不会删除" else (e.message?:"连接失败").take(400))}finally{j.finished=true;j.closeWatchRelay();synchronized(this){if(job===j&&j.deleted)job=null}}}
     private fun channel(j:Job,sender:Boolean)=LanWire.handshake(DataInputStream(BufferedInputStream(j.socket.getInputStream())),DataOutputStream(BufferedOutputStream(j.socket.getOutputStream())),sender)
     private fun approve(j:Job,c:LanWire.Channel){j.set("phase" to "verify","code" to c.code);val accepted=j.decision.get(115,TimeUnit.SECONDS);require(accepted&&!j.cancelled){"未确认配对"};j.set("phase" to "waiting")}
     private fun mediaFiles(e:DownloadCenter.LanEntry):List<File>{val files=e.directory.listFiles()?.filter{it.isFile&&LanCachePolicy.allowed(it.name)}?:error("缓存已被删除");require(files.isNotEmpty()&&files.size<=30004&&files.all{it.length()>0&&!java.nio.file.Files.isSymbolicLink(it.toPath())}){"缓存文件不完整"};return files}
@@ -124,7 +127,7 @@ internal class LanTransfer(private val store:Store,private val downloads:Downloa
     }
     private fun transmit(j:Job,kind:String,entries:List<DownloadCenter.LanEntry>,data:ByteArray,ids:List<String>,migrate:Boolean){
         val files=entries.map{mediaFiles(it).toMutableList()};val initial=if(kind!="cache")data.size.toLong() else files.flatten().sumOf{it.length()};require(initial in 1..MAX_CACHE){"传输大小无效"}
-        val c=channel(j,true);c.text(JSONObject().put("magic",MAGIC).put("kind",kind).put("name",deviceName).put("count",entries.size).put("bytes",initial).put("migrate",migrate).toString())
+        val c=channel(j,true);c.text(JSONObject().put("magic",magic).put("kind",kind).put("name",deviceName).put("count",entries.size).put("bytes",initial).put("migrate",migrate).toString())
         j.set("bytes" to initial,"count" to entries.size);approve(j,c);c.text("approved");require(c.text()=="approved"){"对方拒绝连接"};j.set("phase" to "preparing","received" to 0L)
         val temp=store.file("lan-send/${j.id}").apply{mkdirs()};var missing=0;var sent=0L
         try {
@@ -141,9 +144,63 @@ internal class LanTransfer(private val store:Store,private val downloads:Downloa
             synchronized(this){var moved=false;if(migrate&&!j.cancelled&&missing==0){downloads.lanRemoveSent(ids);moved=true};j.set("phase" to "done","received" to sent,"missingCovers" to missing,"message" to if(migrate&&!moved)"传输成功；部分封面未取得或操作已取消，保留发送端原文件" else if(moved)"接收端已确认保存，原缓存已提交删除" else "传输完成")}
         }finally{temp.deleteRecursively()}
     }
+    // Watch rooms are isolated from backup transfer and use the same verified encrypted channel.
+    fun watchPublish(p:JSONObject):Boolean {
+        require(watchOnly);val j=job?:error("没有已连接的房间");require(j.state.optString("phase")=="connected"&&!j.finished&&!j.cancelled){"房间未连接"}
+        val event=p.getJSONObject("event");require(event.optString("type") in listOf("route","player","setting","search","view","request")){"未知同步事件"}
+        if(event.optString("type")=="player"){
+            val player=event.getJSONObject("player");val id=player.optString("cacheId");player.remove("cacheId")
+            synchronized(j){
+                if(id.isNotBlank()){
+                    require(watchProxy!=null){"当前宿主不支持缓存共享"}
+                    if(j.watchShared?.optString("id")!=id){
+                        val entry=downloads.lanSnapshot(listOf(id)).single();LanCachePolicy.validate(entry.metadata.optString("type"),entry.directory,true);val media=downloads.play(id);require(!media.optBoolean("partial"))
+                        j.closeWatchRelay();val relay=CastRelay(watchProxy,j.socket.inetAddress)
+                        try{j.watchShared=JSONObject().put("id",id).put("origin",deviceId).put("url",relay.publish(media.getString("url"))).put("hls",media.getBoolean("hls")).put("title",entry.metadata.optJSONObject("drama")?.optString("title")?.take(200).orEmpty()).put("chapterTitle",entry.metadata.optJSONObject("chapter")?.optString("title")?.take(150).orEmpty());j.watchRelay=relay}catch(e:Throwable){relay.close();throw e}
+                    }
+                    player.put("share",j.watchShared)
+                }else if(player.has("share")){
+                    require(sameWatchGrant(player.optJSONObject("share"),j.watchRemote)){"缓存共享授权已失效"}
+                    player.put("share",j.watchRemote)
+                }else j.closeWatchRelay()
+            }
+        }else if(event.optString("type")=="route")j.closeWatchRelay()
+        val text=event.toString();require(text.toByteArray(Charsets.UTF_8).size<=16*1024){"同步消息过大"}
+        require(j.watchOut.offer(text)){"同步消息队列已满"};return true
+    }
+    fun releaseMedia(){if(watchOnly)job?.closeWatchRelay()}
+    private fun sameWatchGrant(a:JSONObject?,b:JSONObject?):Boolean=a!=null&&b!=null&&a.optString("url").isNotBlank()&&a.optString("url")==b.optString("url")&&a.optString("id")==b.optString("id")&&a.optString("origin")==b.optString("origin")
+    private fun validWatchGrant(j:Job,s:JSONObject):Boolean=WatchMediaPolicy.valid(s.optString("url"),s.optString("id"),s.optString("origin"),j.socket.inetAddress.hostAddress)&&s.opt("hls") is Boolean
+    fun watchMedia(p:JSONObject):JSONObject {
+        require(watchOnly);val j=job?:error("没有已连接的房间");require(j.state.optString("phase")=="connected"&&!j.finished&&!j.cancelled){"房间未连接"}
+        synchronized(j){val grant=j.watchRemote?:error("对方没有共享缓存");require(sameWatchGrant(p,grant)&&validWatchGrant(j,grant)){"缓存共享授权已失效"};val proxy=watchProxy?:error("当前宿主不支持缓存共享");val hls=grant.getBoolean("hls");return JSONObject().put("url",proxy.urlFor(grant.getString("url"),null,null,hls=hls)).put("hls",hls)}
+    }
+    private fun watchIncoming(j:Job,event:JSONObject):Boolean {
+        if(event.optString("type")!="player")return true
+        val player=event.optJSONObject("player")?:return false;player.remove("cacheId");val share=player.optJSONObject("share")
+        synchronized(j){
+            if(share==null){return !player.has("share")}
+            if(share.optString("origin")==deviceId){if(!sameWatchGrant(share,j.watchShared))return false;player.remove("share");player.put("cacheId",share.getString("id"));return true}
+            if(!validWatchGrant(j,share))return false
+            j.watchRemote=JSONObject(share.toString());return true
+        }
+    }
+    fun watchPoll():JSONObject {
+        require(watchOnly);val j=job;val events=JSONArray();if(j!=null){repeat(64){val v=j.watchIn.poll()?:return@repeat;events.put(JSONObject(v))}}
+        return status().put("events",events)
+    }
+    private fun watchSend(j:Job){
+        val c=channel(j,true);c.text(JSONObject().put("magic",magic).put("kind","watch").put("name",deviceName).toString())
+        approve(j,c);c.text("approved");require(c.text()=="approved"){"对方拒绝连接"};watchLoop(j,c)
+    }
+    private fun watchLoop(j:Job,c:LanWire.Channel){
+        j.socket.soTimeout=20_000;j.set("phase" to "connected","message" to "已连接")
+        val writer=thread("youmu-watch-writer") {try{while(!j.cancelled&&!j.finished&&!j.socket.isClosed){val msg=j.watchOut.poll(2,TimeUnit.SECONDS);c.text(msg?:"ping")}}catch(_:Throwable){runCatching{j.socket.close()}}}
+        try{while(!j.cancelled&&!j.socket.isClosed){val msg=c.text();if(msg=="ping")continue;require(msg.toByteArray(Charsets.UTF_8).size<=16*1024);val event=JSONObject(msg);require(event.optString("type") in listOf("route","player","setting","search","view","request"));if(watchIncoming(j,event))require(j.watchIn.offer(event.toString())){"对方同步消息过多"}}}finally{writer.interrupt();runCatching{j.socket.close()}}
+    }
     private fun receive(j:Job){
-        val c=channel(j,false);val offer=JSONObject(c.text());require(offer.optString("magic")==MAGIC)
-        val kind=offer.getString("kind");val count=offer.optInt("count");val initial=offer.getLong("bytes");require(kind in listOf("viewing","cache","layout")&&initial>0&&if(kind!="cache")count==0&&initial<=(if(kind=="layout")1024L*1024 else AppTransfer.MAX_BACKUP.toLong()) else count in 1..5000&&initial<=MAX_CACHE){"传输类型或大小不受支持"}
+        val c=channel(j,false);val offer=JSONObject(c.text());require(offer.optString("magic")==magic)
+        val kind=offer.getString("kind");if(watchOnly){require(kind=="watch");j.set("kind" to kind,"peer" to offer.optString("name").take(80));approve(j,c);require(c.text()=="approved");c.text("approved");watchLoop(j,c);return};val count=offer.optInt("count");val initial=offer.getLong("bytes");require(kind in listOf("viewing","cache","layout")&&initial>0&&if(kind!="cache")count==0&&initial<=(if(kind=="layout")1024L*1024 else AppTransfer.MAX_BACKUP.toLong()) else count in 1..5000&&initial<=MAX_CACHE){"传输类型或大小不受支持"}
         j.set("kind" to kind,"peer" to offer.optString("name").take(80),"bytes" to initial,"count" to count,"migrate" to offer.optBoolean("migrate"))
         approve(j,c);require(c.text()=="approved"){"发送方取消配对"};c.text("approved");j.set("phase" to "preparing","received" to 0L)
         var ready=c.text();var prep=0;while(ready=="prepare"){require(++prep<=count);ready=c.text()};require(ready.startsWith("ready:"));val total=ready.substringAfter(':').toLong();require(total>=initial&&total<=MAX_CACHE&&total-initial<=count*MAX_COVER){"传输大小不符"}

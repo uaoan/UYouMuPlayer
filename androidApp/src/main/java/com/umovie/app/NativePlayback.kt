@@ -104,6 +104,18 @@ class NativePlayback(private val activity: Activity, private val frame: FrameLay
         val x = (p.optDouble("x") * scale).toInt(); val y = (p.optDouble("y") * scale).toInt()
         val w = (p.optDouble("w") * scale).toInt().coerceAtLeast(1); val h = (p.optDouble("h") * scale).toInt().coerceAtLeast(1)
         t.layoutParams = FrameLayout.LayoutParams(w,h).apply { leftMargin=x; topMargin=y }
+        val zoom = p.optDouble("zoom",1.0).coerceIn(.25,12.0).toFloat()
+        val tx = (p.optDouble("zoomX",0.0)*scale).toFloat(); val ty = (p.optDouble("zoomY",0.0)*scale).toFloat()
+        t.pivotX=w/2f; t.pivotY=h/2f; t.scaleX=zoom; t.scaleY=zoom; t.translationX=tx; t.translationY=ty
+        if (p.has("clipW") && p.has("clipH")) {
+            val left = p.optDouble("clipX")*scale; val top = p.optDouble("clipY")*scale
+            val visualX=x + tx + (w-w*zoom)/2; val visualY=y + ty + (h-h*zoom)/2
+            val l = kotlin.math.ceil((left-visualX)/zoom).toInt().coerceIn(0,w)
+            val r = kotlin.math.floor((left+p.optDouble("clipW")*scale-visualX)/zoom).toInt().coerceIn(0,w)
+            val a = kotlin.math.ceil((top-visualY)/zoom).toInt().coerceIn(0,h)
+            val b = kotlin.math.floor((top+p.optDouble("clipH")*scale-visualY)/zoom).toInt().coerceIn(0,h)
+            t.clipBounds=android.graphics.Rect(l,a,maxOf(l,r),maxOf(a,b))
+        } else t.clipBounds=null
     }
     fun command(p: JSONObject): Any {
         when (p.optString("action")) {

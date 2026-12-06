@@ -1,0 +1,42 @@
+PASS windows search fixture has real scrolling
+PASS windows search result scroll retained on return
+PASS windows search cache retained
+PASS windows history defaults to all dates
+PASS windows history today jump preserves other days
+PASS windows history gesture or wheel changes date
+PASS windows favorites defaults to all dates
+PASS windows favorites today jump preserves other days
+PASS windows favorites gesture or wheel changes date
+PASS windows completed group shows latest watched episode
+PASS windows each cached episode has separate watch progress
+Traceback (most recent call last):
+  File "/mnt/data/v7/tests/ui_v6_player_library_regression.py", line 36, in <module>
+    page.evaluate('Router.reset("history")');page.wait_for_selector('#list .row');page.locator('#list .row').filter(has_text='今日作品').click();page.wait_for_function('Router.current.page==="player" && Player.st && Player.st.chapter.offlineCacheId==="d0"');check(page.evaluate('Player.st.chapters.length===3'),plat+' offline history reopens cached episode list');page.evaluate('var v=document.querySelector("#pv");Object.defineProperty(v,"duration",{configurable:true,value:120});Object.defineProperty(v,"currentTime",{configurable:true,value:45});Player.st.mediaReady=true;v.dispatchEvent(new Event("pause"))');page.wait_for_function('requests.some(x=>x[0]==="history.upsert"&&x[1].item.cached===true&&x[1].item.offlineCacheId==="d0"&&x[1].item.position===45)');check(page.evaluate('requests.some(x=>x[0]==="progress.set"&&x[1].key==="series|1"&&x[1].value.position===45)'),plat+' cached playback saves exact chapter and position to history and progress');page.evaluate('Router.reset("settings");Router.push("about")');page.locator('.set-item').filter(has_text='官方网站').click();page.locator('.set-item').filter(has_text='开源地址').click();page.locator('.set-item').filter(has_text='913067425').click();page.wait_for_timeout(100);check(page.evaluate('requests.filter(x=>x[0]==="device.openExternal").map(x=>x[1].url).slice(-3)')==['https://uaoan.github.io/UYouMuPlayer/','https://github.com/uaoan/UYouMuPlayer','https://qm.qq.com/q/AEPKLYf7A4'],plat+' about opens exact URLs');
+                                                                                                                                                 ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/pyvenv/lib/python3.13/site-packages/playwright/sync_api/_generated.py", line 11595, in wait_for_function
+    self._sync(
+    ~~~~~~~~~~^
+        self._impl_obj.wait_for_function(
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ...<4 lines>...
+        )
+        ^
+    )
+    ^
+  File "/opt/pyvenv/lib/python3.13/site-packages/playwright/_impl/_sync_base.py", line 115, in _sync
+    return task.result()
+           ~~~~~~~~~~~^^
+  File "/opt/pyvenv/lib/python3.13/site-packages/playwright/_impl/_page.py", line 1110, in wait_for_function
+    return await self._main_frame.wait_for_function(**locals_to_params(locals()))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/pyvenv/lib/python3.13/site-packages/playwright/_impl/_frame.py", line 878, in wait_for_function
+    await self._channel.send("waitForFunction", self._timeout, params)
+  File "/opt/pyvenv/lib/python3.13/site-packages/playwright/_impl/_connection.py", line 69, in send
+    return await self._connection.wrap_api_call(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ...<3 lines>...
+    )
+    ^
+  File "/opt/pyvenv/lib/python3.13/site-packages/playwright/_impl/_connection.py", line 559, in wrap_api_call
+    raise rewrite_error(error, f"{parsed_st['apiName']}: {error}") from None
+playwright._impl._errors.TimeoutError: Page.wait_for_function: Timeout 5000ms exceeded.

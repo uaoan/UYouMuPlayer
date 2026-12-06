@@ -11,7 +11,7 @@ import java.util.concurrent.TimeUnit
 
 /** Only explicit user-data exports; no account tokens, source rules or settings. */
 object AppTransfer {
-    const val VERSION = "1.0.1"
+    const val VERSION = "1.0.2"
     const val CONFIG_URL = "https://pub-eb04bc07615c478999ef6ea4cc366e3b.r2.dev/json/%E4%BC%98%E5%B9%95/app.json"
     const val MAX_BACKUP = 8 * 1024 * 1024
     const val MAX_UPDATE = 1024L * 1024 * 1024

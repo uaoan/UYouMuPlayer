@@ -1,0 +1,51 @@
+PASS windows search fixture has real scrolling
+PASS windows search result scroll retained on return
+PASS windows search cache retained
+PASS windows history defaults to all dates
+PASS windows history today filter
+PASS windows history gesture or wheel changes date
+PASS windows favorites defaults to all dates
+PASS windows favorites today filter
+PASS windows favorites gesture or wheel changes date
+PASS windows completed group shows latest watched episode
+PASS windows each cached episode has separate watch progress
+PASS windows offline history reopens cached episode list
+PASS windows cached playback saves exact chapter and position to history and progress
+PASS windows about opens exact URLs
+PASS windows preview width changes before apply without changing app
+PASS windows applying width persists and changes app
+PASS windows source row opens menu
+PASS windows new controls default hidden
+PASS windows fullscreen clock and persistent thin progress
+PASS windows fixed progress is 1 CSS px
+PASS windows no uncaught JS errors []
+PASS android search fixture has real scrolling
+PASS android search result scroll retained on return
+PASS android search cache retained
+PASS android history defaults to all dates
+PASS android history today filter
+PASS android history gesture or wheel changes date
+PASS android favorites defaults to all dates
+PASS android favorites today filter
+PASS android favorites gesture or wheel changes date
+PASS android completed group shows latest watched episode
+PASS android each cached episode has separate watch progress
+PASS android offline history reopens cached episode list
+PASS android cached playback saves exact chapter and position to history and progress
+PASS android about opens exact URLs
+PASS android preview width changes before apply without changing app
+PASS android applying width persists and changes app
+PASS android source row opens menu
+PASS android new controls default hidden
+PASS android fullscreen clock and persistent thin progress
+PASS android fixed progress is 1 CSS px
+PASS Android vertical source requests portrait fullscreen
+PASS Android new subtitle-safe aspect selected
+PASS Android safe fit fills typical wide screen without cropping source height
+PASS Android real two-finger pinch magnifies and reveals restore
+PASS Android reset clears zoom and hides restore
+PASS Android native progress callback drives follow animation
+PASS Android predictive cancel restores current page
+PASS Android warm launcher shortcut routes to search
+PASS Android player inset bridge requested
+PASS android no uncaught JS errors []
