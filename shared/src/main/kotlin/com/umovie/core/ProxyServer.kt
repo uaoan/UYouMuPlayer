@@ -16,6 +16,7 @@ class ProxyServer {
     private var server: ServerSocket? = null
     private val pool = Executors.newFixedThreadPool(12) { work -> Thread(work, "media-request").apply { isDaemon = true } }
     private val ingress = Executors.newFixedThreadPool(8) { work -> Thread(work, "proxy-ingress").apply { isDaemon = true } }
+    private val localPool = Executors.newFixedThreadPool(6) { work -> Thread(work, "local-media-request").apply { isDaemon = true } }
     private val imagePool = Executors.newFixedThreadPool(6) { work -> Thread(work, "image-request").apply { isDaemon = true } }
     private val imageClient = Http.client.newBuilder().connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS).callTimeout(12, java.util.concurrent.TimeUnit.SECONDS).build()
     @Volatile var uiReader: ((String) -> ByteArray?)? = null
@@ -29,9 +30,10 @@ class ProxyServer {
     private val playlists = java.util.concurrent.ConcurrentHashMap<String, Playlist>()
     val accessToken: String get() = token
     @Volatile var cachedFile: ((String,String)->java.io.File?)? = null
+    @Volatile var cachedOpen: ((String,String)->java.io.RandomAccessFile?)? = null
     fun cacheUrl(id:String,name:String):String = "$base/p/cache/$token/$id/$name"
 
-    fun close() { server?.close(); ingress.shutdownNow(); imagePool.shutdownNow(); pool.shutdownNow(); playlists.clear() }
+    fun close() { server?.close(); ingress.shutdownNow(); imagePool.shutdownNow(); localPool.shutdownNow(); pool.shutdownNow(); playlists.clear() }
     var port: Int = 0
         private set
 
@@ -56,7 +58,12 @@ class ProxyServer {
                             // Keep static UI on ingress and route images separately, so posters cannot occupy video workers.
                             if (target.startsWith("/ui/")) handle(socket, input, line)
                             else {
-                                val executor = if (target.substringAfter('?').split('&').contains("img=1")) imagePool else pool
+                                val executor = when {
+                                    target.startsWith("/p/cache/") && LanCachePolicy.coverName.matches(target.substringBefore('?').substringAfterLast('/')) -> imagePool
+                                    target.startsWith("/p/cache/") -> localPool
+                                    target.substringAfter('?').split('&').contains("img=1") -> imagePool
+                                    else -> pool
+                                }
                                 executor.execute { try { handle(socket, input, line) } catch (_: Throwable) {} finally { runCatching { socket.close() } } }
                                 handedOff = true
                             }
@@ -156,11 +163,14 @@ class ProxyServer {
         if(target.startsWith("/p/cache/")) {
             val path=target.substringBefore('?').split('/')
             if(path.size!=6||path[3]!=token||method !in listOf("GET","HEAD")){emptyResponse("403 Forbidden");return}
-            val f=cachedFile?.invoke(path[4],path[5]) ?: run {emptyResponse("404 Not Found");return}
-            if(f.name=="partial.m3u8") {
-                val bytes=f.readBytes();out.write("HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: ${bytes.size}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n".toByteArray());if(method=="GET")out.write(bytes);out.flush();return
+            val name=path[5]
+            val open=cachedOpen
+            val handle= (if(open!=null)open(path[4],name)else cachedFile?.invoke(path[4],name)?.let{runCatching{java.io.RandomAccessFile(it,"r")}.getOrNull()}) ?: run {emptyResponse("404 Not Found");return}
+            handle.use { r ->
+            if(name=="partial.m3u8") {
+                val bytes=ByteArray(r.length().toInt());r.readFully(bytes);out.write("HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: ${bytes.size}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n".toByteArray());if(method=="GET")out.write(bytes);out.flush();return
             }
-            val size=f.length();var start=0L;var end=size-1;var partial=false
+            val size=r.length();var start=0L;var end=size-1;var partial=false
             val range=clientHeaders["range"]
             if(range!=null){
                 val match=Regex("bytes=(\\d*)-(\\d*)").matchEntire(range)
@@ -169,11 +179,13 @@ class ProxyServer {
                 if(a.isEmpty()){start=(size-(b.toLongOrNull()?:0)).coerceAtLeast(0)}else{start=a.toLongOrNull()?:size;if(b.isNotEmpty())end=minOf(end,b.toLongOrNull()?:-1)}
                 if(start<0||start>end||start>=size){out.write("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */$size\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray());out.flush();return};partial=true
             }
-            val len=(end-start+1).coerceAtLeast(0);val type=when(f.extension){"m3u8"->"application/vnd.apple.mpegurl";"ts"->"video/mp2t";"bin"->"application/octet-stream";"jpg"->"image/jpeg";"png"->"image/png";"webp"->"image/webp";"gif"->"image/gif";else->"video/mp4"}
-            val h=StringBuilder(if(partial)"HTTP/1.1 206 Partial Content\r\n" else "HTTP/1.1 200 OK\r\n").append("Content-Type: $type\r\nContent-Length: $len\r\nAccept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-store\r\nConnection: close\r\n")
+            val len=(end-start+1).coerceAtLeast(0);val type=when(name.substringAfterLast('.')){"m3u8"->"application/vnd.apple.mpegurl";"ts"->"video/mp2t";"bin"->"application/octet-stream";"jpg"->"image/jpeg";"png"->"image/png";"webp"->"image/webp";"gif"->"image/gif";else->"video/mp4"}
+            val cacheControl=if(LanCachePolicy.coverName.matches(name)) "private, max-age=300" else "no-store"
+            val h=StringBuilder(if(partial)"HTTP/1.1 206 Partial Content\r\n" else "HTTP/1.1 200 OK\r\n").append("Content-Type: $type\r\nContent-Length: $len\r\nAccept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: $cacheControl\r\nConnection: close\r\n")
             if(partial)h.append("Content-Range: bytes $start-$end/$size\r\n");out.write(h.append("\r\n").toString().toByteArray())
-            if(method=="GET")java.io.RandomAccessFile(f,"r").use{r->r.seek(start);var remaining=len;val b=ByteArray(65536);while(remaining>0){val n=r.read(b,0,minOf(remaining,b.size.toLong()).toInt());if(n<0)break;out.write(b,0,n);remaining-=n}}
+            if(method=="GET"){r.seek(start);var remaining=len;val b=ByteArray(256*1024);while(remaining>0){val n=r.read(b,0,minOf(remaining,b.size.toLong()).toInt());if(n<0)break;out.write(b,0,n);remaining-=n}}
             out.flush();return
+            }
         }
         if (params["t"] != token) { emptyResponse("403 Forbidden"); return }
         if (method == "OPTIONS") {

@@ -10,17 +10,15 @@ function invalidateSourceHome(){
 Pages.home = function (root, params, entry) {
   root.classList.add("home-page");
   root.innerHTML =
-    '<div class="topbar">' +
+    '<div class="topbar home-topbar">' +
     '<button class="source-chip" id="src-chip"><span>加载中…</span>' + icon("chevDown") + "</button>" +
-    '<span style="flex:1"></span>' +
-    '<button class="icon-btn" id="btn-refresh">' + icon("refresh") + "</button>" +
-    '<button class="icon-btn" id="btn-search">' + icon("search") + "</button>" + '<button class="btn btn-sm" id="all-cats">全部分类</button>' +
+    '<span class="home-topbar-spacer" aria-hidden="true"></span>' +
+    '<div class="home-topbar-actions"><button type="button" class="btn btn-sm home-search-button" id="btn-search" aria-label="搜索影视" title="搜索影视">' + icon("search") + '<span>搜索</span></button><button type="button" class="btn btn-sm home-category-button" id="all-cats">全部分类</button></div>' +
     "</div>" +
     '<div class="catalog-nav"><div class="tabs" id="cats"></div><button class="btn btn-sm" id="filter-toggle" hidden>筛选</button></div>' +
     '<div id="catalog-filters" hidden></div><div id="catalog"></div>';
   topbarScrollWatch(root);
   root.querySelector("#btn-search").onclick = function () { Router.push("search"); };
-  root.querySelector("#btn-refresh").onclick = function () { if(!state.cats.length)loadCats(true);else loadCatalog(true); };
   root.querySelector("#src-chip").onclick = showSourceSheet;
   root.querySelector("#all-cats").onclick=function(){
     if(!state.cats.length){toast("暂无分类");return;}
@@ -233,6 +231,9 @@ Pages.home = function (root, params, entry) {
       };
       body.appendChild(row);
     });
+    var refresh = el('<button type="button" class="btn btn-block home-refresh-action" style="margin-top:10px">'+icon("refresh")+'刷新首页</button>');
+    refresh.onclick=function(){sh.close();if(!state._enabled||!state._enabled.length)init();else if(!state.cats.length)loadCats(true);else loadCatalog(true);};
+    body.appendChild(refresh);
     var manage = el('<button class="btn btn-block" style="margin-top:10px">' + icon("settings") + "管理视频源</button>");
     manage.onclick = function () { sh.close(); Router.push("sources"); };
     body.appendChild(manage);
@@ -663,7 +664,7 @@ Pages.history = function (root) {
 function resumePlay(it) {
   function online(){Player.open({source:it.source,drama:{id:it.dramaId,sourceId:it.sourceId,title:it.title,cover:it.cover,coverReferer:it.coverReferer},history:it,loadHistory:true});}
   if(!it.cached){online();return;}
-  call("downloads.list").then(function(items){var available=(items||[]).filter(function(t){return t.status==="completed"&&t.source===it.source&&watchDramaKey(t.source,t.drama)===String(it.dramaId);}).sort(cacheEpisodeOrder);var index=available.findIndex(function(t){return t.id===it.offlineCacheId||(it.chapterId!=null&&String(t.chapter.id)===String(it.chapterId));});if(index<0){online();return;}var t=available[index];Player.open({source:t.source,drama:t.drama,chapters:available.map(function(x){return Object.assign({},x.chapter,{offlineCacheId:x.id});}),index:index,cached:true,history:it});}).catch(online);
+  call("downloads.list").then(function(items){var available=(items||[]).filter(function(t){return t.status==="completed"&&t.source===it.source&&watchDramaKey(t.source,t.drama)===String(it.dramaId);}).sort(cacheEpisodeOrder);var index=available.findIndex(function(t){return t.id===it.offlineCacheId||(it.chapterId!=null&&String(t.chapter.id)===String(it.chapterId));});if(index<0){online();return;}var t=available[index];Player.open(Object.assign(offlineLibraryOptions(items,t.id),{history:it}));}).catch(online);
 }
 function libraryDay(ts){var d=new Date(Number(ts));if(!Number.isFinite(d.getTime())||!ts)return "unknown";return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");}
 function installLibraryDates(root,state,field,render){
@@ -853,6 +854,40 @@ function sliderBlock(label, key, def, min, max, step, fmt) {
   return box;
 }
 
+// Both Windows entry points use the same native chooser and persistent destination.
+var downloadFolderChoosing=false;
+function migrationSize(n){n=Number(n)||0;return n>=1073741824?(n/1073741824).toFixed(2)+" GB":n>=1048576?(n/1048576).toFixed(1)+" MB":(n/1024).toFixed(1)+" KB";}
+function migrationPanel(inline){
+  var panel=el('<div class="local-migration-panel"><div class="migration-header"><strong>本地下载迁移</strong><span class="migration-phase">读取中…</span></div><div class="migration-target ps-note"></div><progress max="100" value="0"></progress><div class="migration-detail ps-note"></div><div class="migration-current ps-note"></div><div class="migration-error ps-note"></div><div class="migration-actions search-filters"><button class="btn btn-sm btn-primary" data-m="start">迁移已完成视频</button><button class="btn btn-sm" data-m="pause">暂停</button><button class="btn btn-sm" data-m="resume">继续</button><button class="btn btn-sm" data-m="cancel">取消迁移</button></div></div>');
+  if(inline){panel.hidden=true;panel.classList.add("migration-inline");}
+  var timer=0,waiting=false,pollBusy=false,serial=0,stopped=false,state=null,buttons=Array.from(panel.querySelectorAll('[data-m]'));
+  function draw(v){if(!v||typeof v.phase!=="string")return;state=v;if(inline)panel.hidden=v.phase==="idle";var active=!v.finished,pct=v.total?Math.min(100,100*(Number(v.copied)||0)/v.total):0;
+    panel.querySelector('.migration-phase').textContent=({idle:"未开始",preparing:"检查文件与磁盘空间",copying:"迁移 / 校验中",paused:"已暂停",cancelling:"正在取消",cancelled:"已取消",completed:"迁移完成",error:"迁移失败"})[v.phase]||v.phase;
+    panel.querySelector('.migration-target').textContent="目标位置 · "+((active?v.target:v.destination)||v.target||"");
+    panel.querySelector('progress').value=v.phase==="completed"?100:pct;
+    panel.querySelector('.migration-detail').textContent=v.phase==="idle"?"有 "+(v.remaining||0)+" 集保存在其他目录":(v.done||0)+" / "+(v.count||0)+" 集已迁移 · "+migrationSize(v.copied)+" / "+migrationSize(v.total)+" · "+pct.toFixed(1)+"%（复制字节）";
+    panel.querySelector('.migration-current').textContent=active&&v.current?"当前 · "+v.current:!active?"其他目录尚有 "+(v.remaining||0)+" 集；已迁移的剧集不会回退":"";
+    panel.querySelector('.migration-error').textContent=[v.error,v.warning].filter(Boolean).join("；");
+    buttons.forEach(function(b){var a=b.dataset.m;b.hidden=a==="start"?active||!(v.remaining>0):a==="pause"?!active||!["copying","preparing"].includes(v.phase):a==="resume"?!active||v.phase!=="paused":!active||v.phase==="cancelling";b.disabled=waiting;});
+  }
+  function refresh(){if(stopped||waiting||pollBusy||!panel.isConnected)return;pollBusy=true;var seq=++serial;call("downloads.migration.status").then(function(v){if(!stopped&&seq===serial)draw(v);}).catch(function(e){if(!stopped&&seq===serial)panel.querySelector('.migration-error').textContent=e.message;}).finally(function(){pollBusy=false;});}
+  function perform(a){if(waiting)return;waiting=true;++serial;buttons.forEach(function(b){b.disabled=true;});var confirm=a==="cancel"?confirmDlg({title:"取消迁移？",body:"已经迁移完成的剧集保留在新目录，未迁移的剧集保留在原目录。",okText:"取消迁移",cancelText:"返回"}):a==="start"?confirmDlg({title:"迁移已完成视频",body:"将其他目录中的所有已完成视频迁移到当前下载位置。每集校验成功后才删除原文件。",okText:"开始迁移",cancelText:"暂不迁移"}):Promise.resolve(true);
+    confirm.then(function(ok){if(ok)return call(a==="start"?"downloads.migration.start":"downloads.migration.action",a==="start"?{}:{action:a}).then(draw);}).catch(function(e){toast(e.message);}).finally(function(){waiting=false;if(state)draw(state);refresh();});}
+  buttons.forEach(function(b){b.onclick=function(){perform(b.dataset.m);};b.hidden=true;});
+  panel.startPolling=function(){stopped=false;refresh();if(!timer)timer=setInterval(refresh,350);};panel.stopPolling=function(){stopped=true;serial++;clearInterval(timer);timer=0;};return panel;
+}
+function openMigrationPanel(){var panel=migrationPanel();var sh=sheet({title:"下载文件迁移",body:panel,center:true,onClose:function(){panel.stopPolling();}});panel.startPolling();return sh;}
+function chooseDownloadFolder(onChanged){
+  if(downloadFolderChoosing)return;
+  downloadFolderChoosing=true;
+  call("device.chooseDownloadFolder").then(function(path){
+    if(typeof path!=="string"||!path)return;
+    onChanged(path);toast("下载位置已更新，新任务将保存到此处");
+    return call("downloads.migration.status").then(function(v){if(v&&v.remaining>0)return confirmDlg({title:"迁移原来的视频？",body:"有 "+v.remaining+" 集已完成视频仍在其他目录，是否全部迁移到新下载位置？",okText:"迁移全部",cancelText:"暂不迁移"}).then(function(yes){if(yes)return call("downloads.migration.start").then(openMigrationPanel);});});
+  }).catch(function(e){toast(e.message);}).finally(function(){downloadFolderChoosing=false;});
+}
+function readDownloadFolder(show){return call("downloads.path").then(function(path){if(typeof path==="string")show(path);}).catch(function(){show("暂时无法读取下载位置");});}
+
 Pages.settings = function (root) {
   root.innerHTML = '<div class="topbar"><span class="topbar-title">设置</span></div><div id="groups"></div>';
 
@@ -861,6 +896,13 @@ Pages.settings = function (root) {
   var g1 = el('<div class="set-group"><div class="set-group-title">内容</div></div>');
   g1.appendChild(setItem({ icon: "grid", label: "视频源", sub: "安装、更新、编辑、排序视频源", arrow: true, onClick: function () { Router.push("sources"); } }));
   g1.appendChild(setItem({icon:"download",label:"下载管理",sub:"下载、暂停、继续、离线播放",arrow:true,onClick:function(){Router.push("downloads");}}));
+  if(App.platform==="windows"){
+    var folderItem=setItem({icon:"download",label:"视频下载保存位置",sub:"读取中…",arrow:true,onClick:function(){chooseDownloadFolder(showFolder);}});
+    folderItem.classList.add("download-folder-setting");
+    function showFolder(path){folderItem.querySelector(".set-sub").textContent=path+" · 点击更改，可迁移旧视频";}
+    g1.appendChild(folderItem);readDownloadFolder(showFolder);
+    g1.appendChild(setItem({icon:"download",label:"下载文件迁移",sub:"实时进度 · 暂停、继续、取消",arrow:true,onClick:openMigrationPanel}));
+  }
   g1.appendChild(setItem({icon:"history",label:"数据管理",sub:"备份、导入、导出历史、收藏与播放进度",arrow:true,onClick:function(){Router.push("dataManagement");}}));
   g.appendChild(g1);
 
@@ -889,6 +931,7 @@ Pages.settings = function (root) {
   });
   g3.appendChild(setItem({icon:"grid",label:"外观主题",sub:"五套完整外观 · 实时预览",value:({studio:"映室",classic:"经典",glass:"澄光",bloom:"万象",mono:"墨格"})[Settings.get("appearance","studio")]||"映室",arrow:true,onClick:function(){Router.push("appearance");}}));
   g3.appendChild(themeItem);
+  var fps=softwareFrameRate();g3.appendChild(setItem({icon:"monitor",label:"软件帧率",value:fps?fps+" FPS":"跟随系统",sub:"弹幕与画质增强渲染 · 不改变视频原始帧率",arrow:true,onClick:function(){Router.push("softwareFrameRate");}}));
   var filterSetting=setItem({icon:"grid",label:"横向列表显示",sub:"默认展开 / 收起；开启后单行横滑（电脑端支持滚轮）",control:makeSwitch("categoryHorizontalFilters",false)});
   g3.appendChild(filterSetting);
   g3.appendChild(setItem({icon:"grid",label:"整体布局宽度",value:Settings.get("layoutWidth",100)+"%",sub:"实时预览 · 应用后生效",arrow:true,onClick:function(){Router.push("layoutWidth");}}));
@@ -920,7 +963,7 @@ Pages.appearance = function(root){
   function top(title){return '<div class="topbar"><button class="icon-btn">'+icon("back")+'</button><span class="topbar-title">'+title+'</span></div>';}
   function nav(){return '<nav class="tabbar">'+NAV.map(function(n){return '<button class="nav-item'+(n.id===(view==="settings"?"settings":view==="library"?"favorites":"home")?' active':'')+'">'+icon(n.icon)+'<span>'+n.label+'</span></button>';}).join("")+'</nav>';}
   function sample(){
-    if(view==="home")return '<div class="topbar"><button class="source-chip">示例视频源 '+icon("chevDown")+'</button><span style="flex:1"></span><button class="icon-btn">'+icon("search")+'</button></div><div class="catalog-nav"><div class="tabs"><button class="tab active">推荐</button><button class="tab">电影</button><button class="tab">剧集</button><button class="tab">动漫</button></div></div>'+posters();
+    if(view==="home")return '<div class="topbar home-topbar"><button class="source-chip">示例视频源 '+icon("chevDown")+'</button><span class="home-topbar-spacer"></span><div class="home-topbar-actions"><button class="btn btn-sm home-search-button">'+icon("search")+'<span>搜索</span></button><button class="btn btn-sm home-category-button">全部分类</button></div></div><div class="catalog-nav"><div class="tabs"><button class="tab active">推荐</button><button class="tab">电影</button><button class="tab">剧集</button><button class="tab">动漫</button></div></div>'+posters();
     if(view==="search")return '<div class="topbar"><div class="searchbar">'+icon("search")+'<input value="光影" readonly></div><button class="btn btn-primary">搜索</button></div><div class="search-scope-tabs"><button class="scope-tab">全部</button><button class="scope-tab active">当前源</button><button class="scope-tab">视频源 B</button></div><section class="search-group"><div class="search-group-head"><strong>当前源</strong><span>6 部</span></div>'+posters()+'</section>';
     if(view==="detail")return top("影视详情")+'<div class="detail-hero"><div class="fg"><div class="detail-cover preview-poster poster-0"><span>01</span></div><div class="detail-info"><div class="detail-kicker">影视详情 / FILM</div><div class="detail-title">远山来信</div><div class="detail-meta">2026 · 剧情 · 12 集</div><div class="detail-tags"><span class="t">温暖</span><span class="t">旅行</span></div></div></div></div><div class="detail-content"><div class="detail-actions"><button class="btn btn-primary" style="flex:1">'+icon("play")+' 播放</button><button class="btn">'+icon("heartO")+' 收藏</button></div><div class="detail-desc"><div class="detail-section-label">故事简介</div><div class="txt">沿着山间小路，一段关于重逢与远方的故事缓缓展开。</div></div><div id="eps">'+eps()+'</div></div>';
     if(view==="player")return '<div class="player-page portrait" style="height:auto;min-height:100%"><div class="player-stage preview-video"><div class="preview-scene">'+icon("play")+'</div><div class="preview-progress"><i></i></div></div><div class="player-info"><div class="pi-head"><div class="pi-kicker"><i></i> 正在观看 <span>NOW PLAYING</span></div><div class="pi-title">远山来信 '+icon("chevRight")+'</div><div class="pi-sub">第 2 集 · 示例视频源</div><div class="player-title-actions"><button class="title-action">'+icon("heartO")+'收藏</button><button class="title-action">'+icon("monitor")+'投屏</button><button class="title-action">'+icon("download")+'缓存</button></div></div><div class="ep-panel-embed"><div class="episode-label">播放线路 <span>2 条</span></div><div class="line-chips route-list"><button class="route-choice active"><span class="route-number">01</span><span class="route-name">高清线路</span></button><button class="route-choice"><span class="route-number">02</span><span class="route-name">备用线路</span></button></div>'+eps()+'</div></div></div>';
@@ -950,7 +993,7 @@ Pages.about = function (root) {
   root.innerHTML = '<div class="topbar"><button class="icon-btn" id="back">' + icon("back") +
     '</button><span class="topbar-title">关于</span></div>' +
     '<div class="about-box"><div class="logo-big"><img src="youmu.svg" alt="优幕" width="64" height="64"><div>优幕</div></div>' +
-    "<div>版本 " + esc(App.info.version || "1.0.3") + " · " + (isDesktop() ? "Windows" : "Android") + "</div>" +
+    "<div>版本 " + esc(App.info.version || "1.0.4") + " · " + (isDesktop() ? "Windows" : "Android") + "</div>" +
     "<div>数据目录：" + esc(App.info.dataDir || "") + "</div>" +
     '<div style="margin-top:16px;text-align:left;line-height:1.9">' +
     "本应用为开源学习项目，不存储、不上传、不分发任何影视内容，所有内容均来自用户自行安装的第三方视频源模块。" +
@@ -958,11 +1001,59 @@ Pages.about = function (root) {
     "观看内容仅供个人学习交流，请支持正版。模块中的广告、链接等均由第三方提供，请自行鉴别。" +
     "</div></div>";
   [["官方网站","https://uaoan.github.io/UYouMuPlayer/","link"],["开源地址","https://github.com/uaoan/UYouMuPlayer","link"],["QQ群 · 913067425","https://qm.qq.com/q/AEPKLYf7A4","info"]].forEach(function(o){root.querySelector(".about-box").appendChild(setItem({icon:o[2],label:o[0],arrow:true,onClick:function(){externalLink(o[1]);}}));});
+  root.querySelector(".about-box").appendChild(setItem({icon:"history",label:"更新日志",sub:"查看各版本的更新内容",arrow:true,onClick:function(){Router.push("updateLog");}}));
   var support=el('<section class="about-support"><h3>支持作者</h3><p>优幕永久免费。赞助完全自愿，不影响任何功能，所得用于持续开发与维护。</p></section>');
   var donate=setItem({icon:"heart",label:"赞助",sub:"查看微信 / 支付宝收款码",arrow:true,onClick:openSponsorSheet});support.appendChild(donate);
   support.appendChild(setItem({icon:"link",label:"爱发电赞助",sub:"其他赞助方式（浏览器打开）",arrow:true,onClick:function(){externalLink("https://afdian.com/a/uaoan");}}));
   root.querySelector(".about-box").appendChild(support);
   root.querySelector("#back").onclick = function () { Router.back(); };
+};
+
+/* ================= UPDATE LOG ================= */
+Pages.updateLog = function(root){
+  root.classList.add("library-timeline-page","update-log-page");
+  root.innerHTML='<div class="library-sticky-head"><div class="topbar"><button class="icon-btn" id="back" aria-label="返回">'+icon("back")+'</button><span class="topbar-title">更新日志</span><button class="icon-btn" id="update-log-refresh" aria-label="刷新更新日志" title="刷新更新日志">'+icon("update")+'</button></div><div class="library-date-tabs update-log-tabs" role="tablist" aria-label="版本时间轴" hidden></div></div><div class="rowlist update-log-list" aria-busy="true"></div>';
+  var header=root.querySelector(".library-sticky-head"),bar=root.querySelector(".update-log-tabs"),list=root.querySelector(".update-log-list"),refresh=root.querySelector("#update-log-refresh");
+  var sections=[],nodes=[],active=-1,raf=0,lockUntil=0,requestId=0,pad=null,observer=null;
+  function behavior(){return matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth";}
+  function current(id){return root.__alive!==false&&id===requestId;}
+  function setActive(i,center){
+    if(i<0||i>=nodes.length)return;
+    if(active!==i){active=i;nodes.forEach(function(b,j){var on=j===i;b.classList.toggle("active",on);b.setAttribute("aria-selected",String(on));b.tabIndex=on?0:-1;sections[j].classList.toggle("active",on);});}
+    if(center){var b=nodes[i],x=bar.scrollLeft+b.getBoundingClientRect().left-bar.getBoundingClientRect().left+(b.offsetWidth-bar.clientWidth)/2;bar.scrollTo({left:Math.max(0,x),behavior:behavior()});}
+  }
+  function resizePad(){if(!pad||!sections.length||!root.isConnected)return;var last=sections[sections.length-1];pad.style.height=Math.max(0,root.clientHeight-header.offsetHeight-last.offsetHeight-parseFloat(getComputedStyle(list).paddingBottom||0)-2)+"px";}
+  function pick(i){if(!sections[i])return;setActive(i,true);lockUntil=Date.now()+850;var y=root.scrollTop+sections[i].getBoundingClientRect().top-header.getBoundingClientRect().bottom;root.scrollTo({top:Math.max(0,y),behavior:behavior()});}
+  function spy(){raf=0;if(!sections.length||!root.isConnected||Date.now()<lockUntil)return;var line=header.getBoundingClientRect().bottom+24,i=0;sections.forEach(function(n,j){if(n.getBoundingClientRect().top<=line)i=j;});if(root.scrollTop>0&&root.scrollTop+root.clientHeight>=root.scrollHeight-3)i=sections.length-1;if(i!==active)setActive(i,true);}
+  function scheduleSpy(){if(!raf)raf=requestAnimationFrame(spy);}
+  function unlock(){lockUntil=0;scheduleSpy();}
+  root.addEventListener("scroll",scheduleSpy,{passive:true});
+  root.addEventListener("scrollend",function(){if(Date.now()<lockUntil){lockUntil=0;scheduleSpy();}},{passive:true});
+  ["wheel","touchstart","pointerdown"].forEach(function(type){root.addEventListener(type,function(e){if(!header.contains(e.target))unlock();},{passive:true});});
+  bar.addEventListener("keydown",function(e){var i=active;if(e.key==="ArrowRight")i++;else if(e.key==="ArrowLeft")i--;else if(e.key==="Home")i=0;else if(e.key==="End")i=nodes.length-1;else return;e.preventDefault();i=Math.max(0,Math.min(nodes.length-1,i));pick(i);if(nodes[i])nodes[i].focus({preventScroll:true});});
+  bar.addEventListener("wheel",function(e){if(bar.scrollWidth<=bar.clientWidth||Math.abs(e.deltaX)>Math.abs(e.deltaY))return;e.preventDefault();bar.scrollLeft+=e.deltaY;},{passive:false});
+  function stopObserver(){if(observer){observer.disconnect();observer=null;}}
+  function draw(data){
+    stopObserver();sections=[];nodes=[];active=-1;lockUntil=0;pad=null;bar.replaceChildren();list.replaceChildren();
+    if(!Array.isArray(data))throw new Error("更新日志格式错误");
+    var entries=data.filter(function(v){return v&&typeof v.date==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(v.date)&&typeof v.title==="string"&&v.title.trim()&&typeof v.content==="string";}).sort(function(a,b){return b.date.localeCompare(a.date);});
+    if(data.length&&!entries.length)throw new Error("更新日志中没有有效的版本记录");
+    bar.hidden=!entries.length;
+    if(!entries.length){list.innerHTML=emptyView("暂无更新日志","history");return;}
+    entries.forEach(function(v,i){
+      var b=el('<button type="button" class="library-node update-log-node" role="tab"><span class="update-log-date"></span><span class="update-log-version"></span><i></i></button>');
+      var version=v.title.match(/(?:^|\s)(v?\d+(?:\.\d+)+(?:[-+][\w.]+)?)/i);
+      b.querySelector(".update-log-date").textContent=v.date;
+      b.querySelector(".update-log-version").textContent=version?version[1]:v.title;b.title=v.title;b.id="update-log-tab-"+i;b.setAttribute("aria-controls","update-log-entry-"+i);b.onclick=function(){pick(i);};bar.appendChild(b);nodes.push(b);
+      var section=el('<article class="update-log-entry"><div class="library-day-heading"><i></i><strong></strong></div><div class="update-log-card"><h2></h2><div class="update-log-content"></div></div></article>');
+      section.id="update-log-entry-"+i;section.setAttribute("aria-labelledby",b.id);section.querySelector("strong").textContent=v.date;section.querySelector("h2").textContent=v.title;section.querySelector(".update-log-content").textContent=v.content;list.appendChild(section);sections.push(section);
+    });
+    pad=el('<div class="library-end-space" aria-hidden="true"></div>');list.appendChild(pad);root.scrollTop=0;setActive(0,false);resizePad();requestAnimationFrame(resizePad);
+    if(window.ResizeObserver){observer=new ResizeObserver(resizePad);observer.observe(root);observer.observe(header);observer.observe(sections[sections.length-1]);}
+  }
+  function load(){var id=++requestId;stopObserver();sections=[];nodes=[];pad=null;bar.hidden=true;refresh.disabled=true;list.setAttribute("aria-busy","true");list.innerHTML='<div class="loading-box"><div class="spinner"></div></div>';return call("app.updateLog").then(function(data){if(current(id))draw(data);}).catch(function(e){if(current(id)){bar.hidden=true;list.replaceChildren(errorView("更新日志加载失败："+e.message,load));}}).finally(function(){if(current(id)){refresh.disabled=false;list.setAttribute("aria-busy","false");}});}
+  root.querySelector("#back").onclick=function(){Router.back();};refresh.onclick=load;
+  root.__suspend=function(){stopObserver();if(raf)cancelAnimationFrame(raf);raf=0;};root.__resume=function(){resizePad();scheduleSpy();if(pad&&window.ResizeObserver&&!observer){observer=new ResizeObserver(resizePad);observer.observe(root);observer.observe(header);observer.observe(sections[sections.length-1]);}};load();
 };
 
 /* ================= SOURCES ================= */
@@ -1426,6 +1517,9 @@ function danmakuControls(onChange) {
   [["danmakuScroll","滚动弹幕","M3 6h11 M7 12h14 M3 18h9",true],["danmakuTop","顶部弹幕","M4 6h16 M8 10h8",true],["danmakuBottom","底部弹幕","M4 18h16 M8 14h8",false]].forEach(function(v){var b=el('<button type="button" class="dm-type"><span class="dm-type-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="'+v[2]+'"/></svg></span><span>'+v[1]+'</span></button>');function draw(){var on=!!Settings.get(v[0],v[3]);b.classList.toggle("active",on);b.setAttribute("aria-pressed",String(on));}draw();b.onclick=function(){changed(v[0],!Settings.get(v[0],v[3]),true);draw();};types.lastChild.appendChild(b);});body.appendChild(types);
   toggle("使用弹幕原始颜色","danmakuColor",true);toggle("描边","danmakuStroke",true);
   function range(label,key,def,min,max,step,fmt){var r=el('<label class="set-slider dm-slider"><span class="lbl"><span>'+esc(label)+'</span><span class="v"></span></span><input type="range" min="'+min+'" max="'+max+'" step="'+step+'"></label>'),i=r.querySelector("input"),v=r.querySelector(".v");i.value=key==="danmakuArea"?danmakuAreaValue():Number(Settings.get(key,def));function draw(){v.textContent=fmt(Number(i.value));}draw();i.oninput=function(){draw();changed(key,Number(i.value),false);};i.onchange=function(){draw();changed(key,Number(i.value),true);};body.appendChild(r);}
+  var effectButton=el('<button type="button" class="ps-row dm-effect-trigger"><span class="lbl">弹幕滚动效果动画</span><span class="dm-effect-current"></span>'+icon("chevRight")+'</button>');function refreshEffect(){effectButton.querySelector('.dm-effect-current').textContent=danmakuEffect(Settings.get("danmakuEffect","classic")).name;}refreshEffect();body.appendChild(effectButton);
+  effectButton.onclick=function(){var panel=el('<div class="dm-effect-settings"><div class="dm-effect-preview" aria-label="滚动动画预览"></div><label class="dm-effect-strength"><span>当前效果强度</span><output></output><input type="range" min="0" max="100" step="5"></label><button type="button" class="btn btn-sm dm-effect-reset">恢复当前效果默认强度</button></div>'),preview=panel.firstChild,slider=panel.querySelector('input'),output=panel.querySelector('output');function id(){return danmakuEffect(Settings.get('danmakuEffect','classic')).id;}function redraw(){refreshEffect();list.refresh();slider.value=String(Math.round(danmakuEffectStrength(id())*100));output.textContent=slider.value+'%';danmakuEffectPreview(preview,id());}var list=danmakuEffectOptions(function(v){changed('danmakuEffect',v,true);redraw();});panel.appendChild(list);function strength(save){var all=Object.assign({},Settings.get('danmakuEffectStrengths',{}));all[id()]=Number(slider.value)/100;changed('danmakuEffectStrengths',all,save);output.textContent=slider.value+'%';danmakuEffectPreview(preview,id());}slider.oninput=function(){strength(false);};slider.onchange=function(){strength(true);};panel.querySelector('.dm-effect-reset').onclick=function(){slider.value=String(Math.round(danmakuDefaultStrength(id())*100));strength(true);};sheet({title:'弹幕滚动效果动画',body:panel,menuAnchor:effectButton,menuWidth:360,onClose:function(){(preview.__dmPreview||[]).forEach(function(a){a.cancel();});}});redraw();};
+  range("顶部留白","danmakuTopMargin",12,0,40,2,function(v){return v+"px";});
   range("字号","danmakuFont",22,14,36,1,function(v){return v+"px";});
   range("字体粗细","danmakuWeight",600,100,900,100,String);
   range("字体描边","danmakuStrokeWidth",1.5,0,3,.5,function(v){return v+"px";});
@@ -1652,10 +1746,16 @@ function cacheEpisodeSheet(source,drama,chapters,selectedIndex,preferredLine){
   function check(on){list.querySelectorAll("input").forEach(function(c){c.checked=on;});}b.querySelector("#all").onclick=function(){check(true);};b.querySelector("#none").onclick=function(){check(false);};
   var sh=sheet({title:"选择缓存剧集",body:b,forceRight:isDesktop()||document.body.classList.contains("fullscreen-player")});sh.root.classList.add("episode-side-v3");var sort=episodeOrderButton(function(){Array.from(list.children).reverse().forEach(function(n){list.appendChild(n);});});b.querySelector(".ps-row").appendChild(sort);b.querySelector("#submit").onclick=function(){var chosen=Array.from(list.querySelectorAll("input:checked")).map(function(c){var i=Number(c.dataset.index);return Object.assign({},chapters[i],{currentEpisode:chapters[i].currentEpisode||i+1,cachePreferredLine:i===selectedIndex?preferredLine:undefined});});if(!chosen.length){toast("请选择剧集");return;}this.disabled=true;call("downloads.add",{source:source,drama:drama,chapters:chosen}).then(function(r){sh.close();toast("已加入 "+r.added+" 集");}).catch(function(e){toast(e.message);b.querySelector("#submit").disabled=false;});};
 }
+function cacheEpisodeOrder(a,b){var ai=Number(a.chapter.currentEpisode||a.index),bi=Number(b.chapter.currentEpisode||b.index);return Number.isFinite(ai)&&Number.isFinite(bi)&&ai!==bi?ai-bi:String(a.chapter.title||"").localeCompare(String(b.chapter.title||""),undefined,{numeric:true});}
+function offlineLibraryOptions(items,id){
+  var groups=new Map();(items||[]).forEach(function(t){if(t.status!=="completed"||!t.drama||!t.chapter)return;var key=JSON.stringify([t.source,watchDramaKey(t.source,t.drama)]);if(!groups.has(key))groups.set(key,[]);groups.get(key).push(t);});
+  var collections=Array.from(groups.values()).map(function(ts){ts.sort(cacheEpisodeOrder);return {source:ts[0].source,drama:(ts.find(function(t){return t.drama.localCover;})||ts[0]).drama,chapters:ts.map(function(t){return Object.assign({},t.chapter,{offlineCacheId:t.id});})};});
+  var collectionIndex=collections.findIndex(function(g){return g.chapters.some(function(c){return c.offlineCacheId===id;});});if(collectionIndex<0)throw Error("该缓存已不存在，请刷新列表");var g=collections[collectionIndex];return {source:g.source,drama:g.drama,chapters:g.chapters,index:g.chapters.findIndex(function(c){return c.offlineCacheId===id;}),cached:true,collections:collections,collectionIndex:collectionIndex};
+}
 Pages.downloads=function(root){
   root.classList.add("cache-center-v7");
-  root.innerHTML='<div class="topbar"><button class="icon-btn" id="back">'+icon("back")+'</button><span class="topbar-title">下载管理</span><button class="icon-btn" id="cache-delete-all" aria-label="删除全部已完成缓存" title="删除全部已完成缓存" hidden>'+icon("trash")+'</button><button class="icon-btn" id="threads" aria-label="下载线程">'+icon("settings")+'</button></div><div class="cache-hero"><button class="cache-library-toggle" aria-expanded="false"><span class="cache-hero-label">本地媒体库</span><strong id="cache-summary" class="cache-hero-total">0 KB</strong>'+icon("chevDown")+'</button><div class="cache-library-details" hidden><div id="cache-summary-sub" class="cache-hero-sub">正在读取缓存任务…</div><div class="cache-metrics"><div><span>正在缓存</span><strong id="cache-active">0</strong></div><div><span>已完成</span><strong id="cache-done">0</strong></div><div><span>实时速度</span><strong id="cache-speed">0 KB/s</strong></div></div></div></div><div class="cache-switch search-filters"><button class="chip active" id="pending">正在缓存</button><button class="chip" id="completed">已完成</button></div><div class="search-filters" id="cache-actions"></div><div id="cache-list"></div>';
-  var complete=false,selected=null,latest=[],watchProgress={},busy=false,timer=0,epoch=0,restorePending=false;
+  root.innerHTML='<div class="topbar"><button class="icon-btn" id="back">'+icon("back")+'</button><span class="topbar-title">下载管理</span><button class="icon-btn" id="cache-delete-all" aria-label="删除全部已完成缓存" title="删除全部已完成缓存" hidden>'+icon("trash")+'</button><button class="icon-btn" id="threads" aria-label="下载线程">'+icon("settings")+'</button><button class="icon-btn" id="cache-search" aria-label="搜索已完成视频" aria-expanded="false" title="搜索已完成视频" hidden>'+icon("search")+'</button></div><div class="cache-hero"><button class="cache-library-toggle" aria-expanded="false"><span class="cache-hero-label">本地媒体库</span><strong id="cache-summary" class="cache-hero-total">0 KB</strong>'+icon("chevDown")+'</button><div class="cache-library-details" hidden><div id="cache-summary-sub" class="cache-hero-sub">正在读取缓存任务…</div><div class="cache-metrics"><div><span>正在缓存</span><strong id="cache-active">0</strong></div><div><span>已完成</span><strong id="cache-done">0</strong></div><div><span>实时速度</span><strong id="cache-speed">0 KB/s</strong></div></div></div></div><div class="cache-switch search-filters"><button class="chip active" id="pending">正在缓存</button><button class="chip" id="completed">已完成</button></div><div id="cache-search-row" hidden><div class="searchbar">'+icon("search")+'<input id="cache-query" type="search" autocomplete="off" placeholder="搜索已下载的影视或集数…" aria-label="搜索已下载的影视或集数"><button class="icon-btn small" id="cache-search-clear" aria-label="清空搜索" title="清空搜索">'+icon("close")+'</button></div></div><div class="search-filters" id="cache-actions"></div><div id="cache-list"></div>';
+  var complete=false,selected=null,latest=[],watchProgress={},busy=false,timer=0,epoch=0,restorePending=false,openingOffline=false,searchOpen=false,query="";
   function remember(row,id){root.__cacheAnchor={id:String(id),offset:row.getBoundingClientRect().top-root.getBoundingClientRect().top,scroll:root.scrollTop};}
   function restoreAnchor(anchor){if(!anchor||!root.isConnected)return false;var target=Array.from(root.querySelectorAll("[data-cache-id]")).find(function(n){return n.dataset.cacheId===anchor.id;});if(!target){root.scrollTop=anchor.scroll||0;return false;}root.scrollTop+=target.getBoundingClientRect().top-root.getBoundingClientRect().top-anchor.offset;return true;}
   function cancelRestore(){root.__cacheAnchor=null;restorePending=false;}
@@ -1667,30 +1767,49 @@ Pages.downloads=function(root){
   function watchHTML(t){var v=watched(t),pos=Number(v&&v.position)||0,dur=Number(v&&v.duration)||0,done=!!(v&&v.completed)||(!(v&&v.partial)&&dur>0&&pos>=dur-.5),pct=done?100:dur>0?Math.max(0,Math.min(100,Math.round(pos/dur*100))):0;return '<div class="cache-watch-progress"><span>'+(done?"已看完":v&&v.partial?"已观看缓存片段 · "+fmtTime(pos):v?"已观看 "+fmtTime(pos)+" / "+fmtTime(dur):"未观看")+'</span><strong>'+(v&&v.partial?"片段":pct+"%")+'</strong><div class="progress-mini"><i style="width:'+pct+'%"></i></div></div>';}
   var lanButton=el('<button class="icon-btn" aria-label="局域网复制与迁移" title="局域网复制与迁移">'+icon("copy")+'</button>');root.querySelector("#threads").before(lanButton);lanButton.onclick=function(){var ids=selected?latest.filter(function(t){return t.status==="completed"&&key(t)===selected;}).map(function(t){return t.id;}):[];selectLanCache(ids,refresh);};
   root.addEventListener("pointerdown",function(){root.__cachePress=true;});["pointerup","pointercancel","pointerleave"].forEach(function(n){root.addEventListener(n,function(){root.__cachePress=false;if(root.__cacheDirty)setTimeout(render,50);});});
-  var path=el('<button class="cache-path" title="打开缓存文件夹">缓存位置 · 读取中</button>');root.querySelector(".cache-hero").after(path);call("downloads.path").then(function(v){path.textContent="缓存位置 · "+v;}).catch(function(){path.textContent="打开缓存目录";});path.onclick=function(){call("device.openCacheFolder").catch(function(e){toast(e.message);});};
-  root.__predictiveBlocked=function(){return !!selected;};root.__handleBack=function(){if(!selected)return false;selected=null;render();return true;};
+  var path=el('<button class="cache-path" title="打开缓存文件夹">缓存位置 · 读取中</button>');
+  function showPath(v){path.textContent="下载位置 · "+v;path.title="打开文件夹："+v;}
+  function refreshPath(){readDownloadFolder(showPath);}
+  path.onclick=function(){call("device.openCacheFolder").catch(function(e){toast(e.message);});};
+  var localMigration=null;
+  if(App.platform==="windows"){
+    var folderBar=el('<div class="cache-folder-bar"><div class="cache-folder-main"><div class="cache-folder-note">新任务使用此位置，已完成视频可迁移</div></div><button type="button" class="btn btn-sm cache-change-folder">更改位置</button></div>');
+    folderBar.firstChild.prepend(path);root.querySelector(".cache-hero").after(folderBar);
+    folderBar.lastChild.onclick=function(){chooseDownloadFolder(showPath);};
+    localMigration=migrationPanel(true);folderBar.after(localMigration);
+  }else root.querySelector(".cache-hero").after(path);
+  root.__predictiveBlocked=function(){return !!selected||searchOpen;};root.__handleBack=function(){if(selected){selected=null;render();return true;}if(searchOpen){searchButton.click();return true;}return false;};
   root.querySelector("#back").onclick=function(){Router.back();};
   var libraryButton=root.querySelector(".cache-library-toggle"),libraryDetails=root.querySelector(".cache-library-details");libraryButton.onclick=function(){libraryDetails.hidden=!libraryDetails.hidden;libraryButton.setAttribute("aria-expanded",String(!libraryDetails.hidden));};
-  root.querySelector("#threads").onclick=function(){chooseSheet("同时下载任务数",[1,2,3,4,5,6,7,8].map(function(n){return {v:n,label:n+" 个"};}),Settings.get("downloadThreads",2),function(v){Settings.set("downloadThreads",v);});};
+  function threadSettings(){chooseSheet("同时下载任务数",[1,2,3,4,5,6,7,8].map(function(n){return {v:n,label:n+" 个"};}),Settings.get("downloadThreads",2),function(v){Settings.set("downloadThreads",v);});}
+  var threadButton=root.querySelector("#threads");threadButton.setAttribute("aria-label","下载设置");threadButton.title="下载设置";
+  threadButton.onclick=function(){if(App.platform!=="windows"){threadSettings();return;}var menu=el('<div class="scope-menu-list download-settings-menu"></div>');var folder=el('<button class="app-menu-option">'+icon("download")+'<span>下载位置更改</span></button>'),threads=el('<button class="app-menu-option">'+icon("settings")+'<span>下载线程 · '+Settings.get("downloadThreads",2)+'</span></button>');menu.append(folder,threads);var sh=sheet({body:menu,menuAnchor:threadButton,menuWidth:250});folder.onclick=function(){sh.close();chooseDownloadFolder(showPath);};threads.onclick=function(){sh.close();threadSettings();};};
   root.querySelector("#cache-delete-all").onclick=function(){var ids=latest.filter(function(t){return t.status==="completed";}).map(function(t){return t.id;});if(ids.length)action("delete",ids);};
-  function select(on){root.__cacheAnchor=null;root.scrollTop=0;complete=on;selected=null;root.querySelector("#pending").classList.toggle("active",!on);root.querySelector("#completed").classList.toggle("active",on);render();}
+  var searchButton=root.querySelector("#cache-search"),searchRow=root.querySelector("#cache-search-row"),searchInput=root.querySelector("#cache-query");
+  function syncSearch(){searchButton.hidden=!complete;searchButton.setAttribute("aria-expanded",String(complete&&searchOpen));searchButton.classList.toggle("active",complete&&searchOpen);searchRow.hidden=!(complete&&searchOpen);root.querySelector("#cache-search-clear").hidden=!searchInput.value;}
+  function applyQuery(){query=searchInput.value.trim().toLocaleLowerCase();selected=null;cancelRestore();render();}
+  searchButton.onclick=function(){searchOpen=!searchOpen;if(searchOpen){syncSearch();searchInput.focus();}else{searchInput.value="";applyQuery();}};
+  searchInput.addEventListener("input",applyQuery);
+  root.querySelector("#cache-search-clear").onclick=function(){searchInput.value="";applyQuery();searchInput.focus();};
+  searchInput.addEventListener("keydown",function(e){if(e.key==="Escape"){e.preventDefault();e.stopPropagation();searchButton.click();searchButton.focus();}});
+  function select(on){if(!on){searchOpen=false;query="";searchInput.value="";}root.__cacheAnchor=null;root.scrollTop=0;complete=on;selected=null;root.querySelector("#pending").classList.toggle("active",!on);root.querySelector("#completed").classList.toggle("active",on);render();}
   root.querySelector("#pending").onclick=function(){select(false);};root.querySelector("#completed").onclick=function(){select(true);};
-  function items(){return latest.filter(function(t){return t.status!=="deleted"&&(t.status==="completed")===complete;});}
+  function items(){return latest.filter(function(t){if(t.status==="deleted"||(t.status==="completed")!==complete)return false;if(!complete||!query)return true;var d=t.drama||{},c=t.chapter||{},hay=[d.title,d.name,c.title,c.currentEpisode==null?"":"第 "+c.currentEpisode+" 集"].filter(Boolean).join(" ").toLocaleLowerCase();return query.split(/\s+/).every(function(word){return hay.includes(word);});});}
   function key(t){return t.source+"|"+(t.drama.id||t.drama.title);}
   function bytes(n){n=Number(n)||0;return n>=1073741824?(n/1073741824).toFixed(2)+" GB":n>=1048576?(n/1048576).toFixed(1)+" MB":(n/1024).toFixed(1)+" KB";}
   function action(a,ids){var job=a==="delete"?confirmDlg({title:"删除缓存",body:"确定删除所选缓存文件和任务？"}):Promise.resolve(true);job.then(function(ok){if(ok)call("downloads.action",{action:a,ids:ids}).then(refresh).catch(function(e){toast(e.message);});});}
   function render(){if(!root.__alive||!root.isConnected)return;if(root.__cachePress){root.__cacheDirty=true;return;}var y=root.scrollTop,anchor=root.__cacheAnchor||viewportAnchor();try{root.__cacheDirty=false;var box=root.querySelector("#cache-list"),ops=root.querySelector("#cache-actions"),list=items();if(selected){var chosen=list.filter(function(t){return key(t)===selected;});if(!chosen.length)selected=null;else list=chosen;}var all=latest.filter(function(t){return t.status!=="deleted";});root.querySelector("#cache-summary").textContent=bytes(all.reduce(function(a,t){return a+(Number(t.bytes)||0);},0));root.querySelector("#cache-active").textContent=all.filter(function(t){return t.status!=="completed";}).length;root.querySelector("#cache-done").textContent=all.filter(function(t){return t.status==="completed";}).length;root.querySelector("#cache-speed").textContent=bytes(all.reduce(function(a,t){return a+(Number(t.speed)||0);},0))+"/s";root.querySelector("#cache-summary-sub").textContent=all.filter(function(t){return t.status==="completed";}).length+" 集已完成 · "+all.filter(function(t){return t.status==="downloading";}).length+" 集正在缓存";box.replaceChildren();ops.replaceChildren();
-    var ids=list.map(function(t){return t.id;});if(!complete){[["pause","全部暂停"],["resume","全部继续"]].forEach(function(o){var b=el('<button class="btn btn-sm">'+o[1]+'</button>');b.onclick=function(){action(o[0],ids);};ops.appendChild(b);});}root.querySelector("#cache-delete-all").hidden=!complete;ops.hidden=complete;if(!complete){var del=el('<button class="btn btn-sm">全部删除</button>');del.onclick=function(){if(ids.length)action("delete",ids);};ops.appendChild(del);}
-    if(!list.length){box.innerHTML=emptyView(complete?"暂无已完成缓存":"暂无缓存任务","grid");return;}
+    var ids=list.map(function(t){return t.id;});if(!complete){[["pause","全部暂停"],["resume","全部继续"]].forEach(function(o){var b=el('<button class="btn btn-sm">'+o[1]+'</button>');b.onclick=function(){action(o[0],ids);};ops.appendChild(b);});}syncSearch();root.querySelector("#cache-delete-all").hidden=!complete||!!query;ops.hidden=complete;if(!complete){var del=el('<button class="btn btn-sm">全部删除</button>');del.onclick=function(){if(ids.length)action("delete",ids);};ops.appendChild(del);}
+    if(!list.length){box.innerHTML=emptyView(complete?(query?"没有匹配的已下载视频":"暂无已完成缓存"):"暂无缓存任务","grid");return;}
     if(!selected){var groups={};list.forEach(function(t){(groups[key(t)]||(groups[key(t)]=[])).push(t);});Object.keys(groups).forEach(function(k){var ts=groups[k],d=ts[0].drama;var done=ts.reduce(function(a,t){return a+(Number(t.bytes)||0);},0), total=ts.reduce(function(a,t){return a+(Number(t.total)||0);},0),known=ts.every(function(t){return Number(t.total)>0;}),estimate=ts.some(function(t){return t.totalEstimated;});var percent=complete?100:Math.round(ts.reduce(function(a,t){return a+Math.max(0,Math.min(100,Number(t.progress)||0));},0)/ts.length),failed=ts.filter(function(t){return t.status==="error";}).length;var row=el('<div class="row cache-group"><div class="row-cover portrait">'+coverImg(d.cover||d.coverUrl||d.poster,d.coverReferer||d.referer,d.title||d.name)+'</div><div class="row-body"><div class="row-title">'+esc(d.title||d.name||"影视")+'</div><div class="row-sub">'+ts.length+' 集 · '+bytes(done)+' / '+(known?(estimate?'约 ':'')+bytes(total):'总大小未知')+'</div><div class="cache-group-progress"><progress max="100" value="'+percent+'"></progress><span>'+percent+'%</span></div>'+(failed?'<div class="cache-failed">'+failed+' 集失败 · 可重试</div>':'')+'</div>'+icon("chevRight")+'</div>');if(complete){var last=ts.filter(function(t){return !!watched(t);}).sort(function(a,b){return (Number(watched(b).updatedAt)||0)-(Number(watched(a).updatedAt)||0);})[0];if(last){var status=el('<div class="cache-last-watched"><small>最近观看 · '+esc(last.chapter.title||"剧集")+'</small>'+watchHTML(last)+'</div>');row.querySelector(".row-body").appendChild(status);}}sourceCover(row.querySelector(".row-cover"),d,ts[0].source);bindHoldAction(row,function(){root.__cacheAnchor=null;root.scrollTop=0;selected=k;render();},function(){action("delete",ts.map(function(t){return t.id;}));});box.appendChild(row);});return;}
     var d=list[0].drama,head=el('<div class="row cache-group"><div class="row-cover portrait">'+coverImg(d.cover||d.coverUrl||d.poster,d.coverReferer||d.referer,d.title||d.name)+'</div><div class="row-body"><div class="row-title">'+esc(d.title||d.name||"影视")+'</div><div class="row-sub">'+list.length+' 集</div></div></div>');sourceCover(head.querySelector(".row-cover"),d,list[0].source);box.appendChild(head);
-    if(complete){var sorted=list.slice().sort(function(a,b){var ai=Number(a.chapter.currentEpisode),bi=Number(b.chapter.currentEpisode);return (Number.isFinite(ai)&&Number.isFinite(bi)&&ai!==bi)?ai-bi:String(a.chapter.title||"").localeCompare(String(b.chapter.title||""),undefined,{numeric:true});});sorted.forEach(function(t,i){var row=el('<button type="button" class="cache-offline-item"><span class="offline-play-icon">'+icon("play")+'</span><span class="offline-item-info"><strong>'+esc(t.chapter.title||"剧集")+'</strong><small>'+bytes(t.bytes)+' · 已缓存</small>'+watchHTML(t)+'</span>'+icon("chevRight")+'</button>');var timer=0,start=null,held=false;function clear(){clearTimeout(timer);timer=0;start=null;}row.addEventListener("pointerdown",function(e){if(e.button!==0)return;held=false;start={x:e.clientX,y:e.clientY};timer=setTimeout(function(){held=true;clear();action("delete",[t.id]);},550);});row.addEventListener("pointermove",function(e){if(start&&Math.hypot(e.clientX-start.x,e.clientY-start.y)>10)clear();});["pointerup","pointercancel","pointerleave"].forEach(function(n){row.addEventListener(n,clear);});row.oncontextmenu=function(e){e.preventDefault();if(!held){held=true;clear();action("delete",[t.id]);}};row.dataset.cacheId=t.id;row.onclick=function(){if(held){held=false;return;}remember(row,t.id);Player.open({source:t.source,drama:t.drama,chapters:sorted.map(function(x){return Object.assign({},x.chapter,{offlineCacheId:x.id});}),index:i,cached:true});};box.appendChild(row);});return;}
+    if(complete){var sorted=list.slice().sort(function(a,b){var ai=Number(a.chapter.currentEpisode),bi=Number(b.chapter.currentEpisode);return (Number.isFinite(ai)&&Number.isFinite(bi)&&ai!==bi)?ai-bi:String(a.chapter.title||"").localeCompare(String(b.chapter.title||""),undefined,{numeric:true});});sorted.forEach(function(t,i){var row=el('<button type="button" class="cache-offline-item"><span class="offline-play-icon">'+icon("play")+'</span><span class="offline-item-info"><strong>'+esc(t.chapter.title||"剧集")+'</strong><small>'+bytes(t.bytes)+' · 已缓存</small>'+watchHTML(t)+'</span>'+icon("chevRight")+'</button>');var poster=offlineCover(t.drama,t.source);poster.appendChild(row.firstChild);row.prepend(poster);var timer=0,start=null,held=false;function clear(){clearTimeout(timer);timer=0;start=null;}row.addEventListener("pointerdown",function(e){if(e.button!==0)return;held=false;start={x:e.clientX,y:e.clientY};timer=setTimeout(function(){held=true;clear();action("delete",[t.id]);},550);});row.addEventListener("pointermove",function(e){if(start&&Math.hypot(e.clientX-start.x,e.clientY-start.y)>10)clear();});["pointerup","pointercancel","pointerleave"].forEach(function(n){row.addEventListener(n,clear);});row.oncontextmenu=function(e){e.preventDefault();if(!held){held=true;clear();action("delete",[t.id]);}};row.dataset.cacheId=t.id;if(App.platform==="windows"&&t.storageRoot)row.title="保存位置："+t.storageRoot;row.onclick=function(){if(held){held=false;return;}if(openingOffline)return;openingOffline=true;remember(row,t.id);call("downloads.list").then(function(all){if(root.__alive&&root.isConnected)Player.open(offlineLibraryOptions(all,t.id));}).catch(function(e){toast(e.message);}).finally(function(){openingOffline=false;});};box.appendChild(row);});return;}
     list.forEach(function(t){var names={queued:"等待中",downloading:"正在缓存",paused:"已暂停",error:"失败",completed:"已完成"};var row=el('<div class="cache-row"><div class="cache-heading">'+esc(t.chapter.title||"剧集")+'</div><div class="ps-note">'+esc(names[t.status]||t.status)+' · '+bytes(t.bytes)+(" / "+(t.total?(t.totalEstimated?"约 ":"")+bytes(t.total):"总大小未知"))+' · '+bytes(t.speed)+'/s</div><progress max="100" value="'+Math.max(0,Math.min(100,Number(t.progress)||0))+'"></progress><div class="ps-note">'+esc(t.error||"")+'</div><div class="search-filters"></div></div>');var ctrl=row.lastChild;
-      row.dataset.cacheId=t.id;ctrl.remove();bindHoldAction(row,function(){action(t.status==="paused"||t.status==="error"?"resume":"pause",[t.id]);},function(){action("delete",[t.id]);});if(t.partialPlayable){var b=el('<button class="btn btn-sm partial-play" title="播放已缓存分片">'+icon("play")+' 边下边播</button>');b.onclick=function(e){e.stopPropagation();remember(row,t.id);Player.open({source:t.source,drama:t.drama,chapters:[Object.assign({},t.chapter,{offlineCacheId:t.id})],index:0,cached:true});};row.appendChild(b);}box.appendChild(row);});
+      row.dataset.cacheId=t.id;if(App.platform==="windows"&&t.storageRoot)row.title="保存位置："+t.storageRoot;ctrl.remove();bindHoldAction(row,function(){action(t.status==="paused"||t.status==="error"?"resume":"pause",[t.id]);},function(){action("delete",[t.id]);});if(t.partialPlayable){var b=el('<button class="btn btn-sm partial-play" title="播放已缓存分片">'+icon("play")+' 边下边播</button>');b.onclick=function(e){e.stopPropagation();remember(row,t.id);Player.open({source:t.source,drama:t.drama,chapters:[Object.assign({},t.chapter,{offlineCacheId:t.id})],index:0,cached:true});};row.appendChild(b);}box.appendChild(row);});
     }finally{root.scrollTop=y;if(anchor){restoreAnchor(anchor);if(root.__cacheAnchor&&!restorePending)restoreAfterLayout();}}
   }
   function refresh(){if(busy||!root.__alive||!root.isConnected)return;busy=true;var requestEpoch=epoch;return Promise.all([call("downloads.list"),call("progress.all").catch(function(){return {};})]).then(function(values){if(requestEpoch!==epoch||!root.__alive||!root.isConnected)return;var next=Array.isArray(values[0])?values[0]:[],progress=values[1]||{};if(root.__cacheAnchor||JSON.stringify(next)!==JSON.stringify(latest)||JSON.stringify(progress)!==JSON.stringify(watchProgress)||!root.querySelector("#cache-list").childNodes.length){latest=next;watchProgress=progress;render();}}).catch(function(e){if(requestEpoch===epoch&&root.isConnected&&!root.querySelector("#cache-list").childNodes.length)root.querySelector("#cache-list").textContent=e.message;}).finally(function(){if(requestEpoch===epoch)busy=false;});}
-  function tick(){if(!root.__alive||!root.isConnected){clearInterval(timer);timer=0;return;}refresh();}root.__suspend=function(){epoch++;busy=false;restorePending=false;clearInterval(timer);timer=0;root.__cachePress=false;root.__cacheDirty=false;};root.__resume=function(){restoreAnchor(root.__cacheAnchor);if(root.__cacheAnchor)restoreAfterLayout();refresh();if(!timer)timer=setInterval(tick,1500);};root.__resume();
+  function tick(){if(!root.__alive||!root.isConnected){clearInterval(timer);timer=0;return;}refresh();}root.__suspend=function(){if(localMigration)localMigration.stopPolling();epoch++;busy=false;restorePending=false;clearInterval(timer);timer=0;root.__cachePress=false;root.__cacheDirty=false;};root.__resume=function(){if(localMigration)localMigration.startPolling();refreshPath();restoreAnchor(root.__cacheAnchor);if(root.__cacheAnchor)restoreAfterLayout();refresh();if(!timer)timer=setInterval(tick,1500);};root.__resume();
 };
 
 function effectControls(onChange,engine){
@@ -1726,4 +1845,10 @@ Pages.layoutWidth=function(root){
  var actual=previous?previous.root.cloneNode(true):el('<div></div>');if(!previous)Pages.settings(actual);actual.removeAttribute("id");actual.classList.remove("page","route-enter-v7");actual.classList.add("width-live-content");actual.inert=true;actual.querySelectorAll("[id]").forEach(function(n){n.removeAttribute("id");});preview.appendChild(actual);
  function draw(){var n=Number(input.value);value.textContent=n+"%";apply.disabled=n===applied;preview.style.setProperty("--layout-width",n+"%");preview.style.setProperty("--list-scale",n/100);}
  input.oninput=draw;input.addEventListener("change",draw);root.querySelector("#reset-width").onclick=function(){input.value=100;input.dispatchEvent(new Event("input",{bubbles:true}));};root.querySelector("#back").onclick=function(){Router.back();};apply.onclick=function(){var v=Number(input.value);apply.disabled=true;call("settings.set",{key:"layoutWidth",value:v}).then(function(){Settings.data.layoutWidth=v;applied=v;applyLayoutWidth();draw();toast("已应用布局宽度");}).catch(function(e){draw();toast(e.message);});};draw();
+};
+
+Pages.softwareFrameRate=function(root){
+  root.innerHTML='<div class="topbar"><button class="icon-btn" id="back">'+icon("back")+'</button><span class="topbar-title">软件帧率</span></div><div class="set-group" id="fps-options"></div><div class="ps-note fps-note">跟随系统：使用显示器可提供的刷新节奏。固定档位：限制弹幕与画质增强的渲染频率；实际帧率受显示器、WebView 和设备性能限制，不会修改 Windows 系统刷新率或插帧。</div>';
+  root.querySelector('#back').onclick=function(){Router.back();};var list=root.querySelector('#fps-options');
+  function draw(){list.replaceChildren();[0,20,30,60,90,120,180,240].forEach(function(n){var row=setItem({icon:"monitor",label:n?n+" FPS":"跟随系统（默认）",value:softwareFrameRate()===n?"✓":"",onClick:function(){Settings.set("softwareFrameRate",n);draw();}});row.dataset.fps=String(n);row.setAttribute("role","button");row.tabIndex=0;row.onkeydown=function(e){if(e.key==="Enter"||e.key===" "){e.preventDefault();row.click();}};row.setAttribute("aria-pressed",String(softwareFrameRate()===n));list.appendChild(row);});}draw();
 };

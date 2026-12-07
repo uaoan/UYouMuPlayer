@@ -158,15 +158,22 @@ var Anime4K = (function () {
     backend="cpu";api.backend=backend;inited=true;W=H=0;dirty=true;errors=0;lastCpuAt=0;
     return true;
   }
-  function frame() {
+  var frameDeadline=0,frameCap=-1,lastDecoded=-1;
+  function frame(ts) {
     raf = 0;
     if (!running) return;
+    var cap=typeof softwareFrameRate==='function'?softwareFrameRate():0;
+    if(cap!==frameCap){frameCap=cap;frameDeadline=ts;}
+    if(cap){if(!dirty&&ts+.25<frameDeadline){raf=requestAnimationFrame(frame);return;}var step=1000/cap;if(ts-frameDeadline>step*4)frameDeadline=ts;frameDeadline+=Math.max(1,Math.floor((ts-frameDeadline+.25)/step)+1)*step;}
+    // Avoid re-uploading the same decoded frame on a high-refresh display.
+    var decoded=-1;try{if(video.getVideoPlaybackQuality)decoded=video.getVideoPlaybackQuality().totalVideoFrames;}catch(_){}
+    if(!dirty&&decoded>0&&decoded===lastDecoded){raf=requestAnimationFrame(frame);return;}
     if (video.readyState >= 2 && video.videoWidth > 0 && W > 0 && (dirty || video.currentTime !== lastTime)) {
       try {
         if(backend==="cpu"){
           var now=performance.now();
           if(!dirty&&now-lastCpuAt<cpuInterval){raf=requestAnimationFrame(frame);return;}
-          lastCpuAt=now;cpuFrame();cpuInterval=Math.max(33,Math.min(140,(performance.now()-now)*2));lastTime=video.currentTime;dirty=false;errors=0;if(api.onFrame)api.onFrame();
+          lastCpuAt=now;cpuFrame();cpuInterval=Math.max(33,Math.min(140,(performance.now()-now)*2));lastTime=video.currentTime;lastDecoded=decoded;dirty=false;errors=0;if(api.onFrame)api.onFrame();
           raf=requestAnimationFrame(frame);return;
         }
         gl.bindTexture(gl.TEXTURE_2D, videoTex);
@@ -187,7 +194,7 @@ var Anime4K = (function () {
         }
         drawPass(progs.refine, src, null, anime ? [1 / W, 1 / H] : vpx, (anime ? 0.8 + level * 0.55 : 0) + sharpen/100*2.1);
         if(gl.getError()!==gl.NO_ERROR) throw new Error("shader render failed");
-        lastTime=video.currentTime; dirty=false; errors=0; if(api.onFrame) api.onFrame();
+        lastTime=video.currentTime;lastDecoded=decoded; dirty=false; errors=0; if(api.onFrame) api.onFrame();
       } catch(e) { if(++errors>=3){
         api.stop();
         if(backend==="webgl"&&useCpu()){if(api.onFallback)api.onFallback();return;}
@@ -246,7 +253,7 @@ var Anime4K = (function () {
     },
     start: function () {
       if (!inited || running) return;
-      running = true; dirty=true; errors=0; lastTime=-1;
+      running = true; dirty=true; errors=0; lastTime=-1;lastDecoded=-1;frameDeadline=0;frameCap=-1;
       raf = requestAnimationFrame(frame);
     },
     stop: function () {

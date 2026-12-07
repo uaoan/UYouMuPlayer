@@ -95,7 +95,7 @@ class DesktopBridge(
                 handleDevice(method, params, id)
                 return
             }
-            (if(method=="source.resolve"||method=="proxy.prepare")playbackPool else pool).execute {
+            (if(method=="source.resolve"||method=="proxy.prepare"||method=="downloads.play")playbackPool else pool).execute {
                 if (!closed.get()) try { resolve(id, core.dispatch(method, params)) }
                 catch (e: RuntimeException) { failed(id, method, e) }
             }
@@ -163,6 +163,26 @@ class DesktopBridge(
             "device.uiReady" -> {
                 if (p.optInt("width") > 1 && p.optInt("height") > 1) onUiReady?.invoke(p.toString())
                 ok(id, true)
+            }
+            "device.chooseDownloadFolder" -> pool.execute {
+                try {
+                    var selected: File? = null
+                    val current = File(core.downloads.path())
+                    SwingUtilities.invokeAndWait {
+                        val chooser = javax.swing.JFileChooser().apply {
+                            dialogTitle = "选择视频下载文件夹（支持其他磁盘）"
+                            fileSelectionMode = javax.swing.JFileChooser.DIRECTORIES_ONLY
+                            isMultiSelectionEnabled = false
+                            isAcceptAllFileFilterUsed = false
+                            if (current.isDirectory) currentDirectory = current
+                        }
+                        if (chooser.showOpenDialog(awtWindow) == javax.swing.JFileChooser.APPROVE_OPTION) selected = chooser.selectedFile
+                    }
+                    val dir = selected
+                    ok(id, if (dir == null) JSONObject.NULL else core.downloads.changePath(dir))
+                } catch (e: Exception) {
+                    resolve(id, JSONObject().put("ok",false).put("error","无法更改下载位置：${e.message ?: "请检查文件夹权限"}").toString())
+                }
             }
             "device.openCacheFolder" -> onEdt(id, method) {
                 runCatching { java.awt.Desktop.getDesktop().open(File(core.downloads.path()));ok(id,true) }.onFailure { resolve(id,JSONObject().put("ok",false).put("error","无法打开缓存目录：${it.message}").toString()) }

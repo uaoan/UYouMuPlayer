@@ -56,3 +56,26 @@ tasks.register<JavaExec>("watchTogetherIntegration") {
     classpath = sourceSets["test"].runtimeClasspath
     mainClass.set("com.umovie.core.ModuleBundleIntegrationKt")
 }
+
+tasks.register<JavaExec>("downloadDirectoryIntegration") {
+    group = "verification"
+    description = "Persistent download destination, legacy tasks and cross-directory import regression"
+    dependsOn("testClasses")
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("com.umovie.core.DownloadDirectoryIntegrationKt")
+}
+
+tasks.register<JavaExec>("downloadMigrationSmoke") {
+    group = "verification"
+    description = "Real filesystem migration copy, integrity, pause/resume/cancel"
+    dependsOn("testClasses")
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("com.umovie.core.DownloadMigrationSmokeKt")
+}
+tasks.register<JavaExec>("downloadMigrationIntegration") {
+    group = "verification"
+    description = "DownloadCenter MP4/HLS migration, persistent paths and HTTP playback"
+    dependsOn("testClasses")
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("com.umovie.core.DownloadMigrationIntegrationKt")
+}

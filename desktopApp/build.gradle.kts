@@ -40,7 +40,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Exe)
             packageName = "优幕"
-            packageVersion = "1.0.3"
+            packageVersion = "1.0.4"
             description = "优幕 - 影视播放器"
             vendor = "优幕"
             modules("java.datatransfer", "java.desktop", "java.instrument", "java.logging", "java.net.http", "java.prefs", "java.xml", "jdk.crypto.ec", "jdk.unsupported")

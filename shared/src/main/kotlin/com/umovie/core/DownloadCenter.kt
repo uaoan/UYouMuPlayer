@@ -15,12 +15,131 @@ import java.util.concurrent.Executors
 
 /** Persistent episode tasks. Ordinary MP4 and finite self-contained HLS; standard identity AES-128 uses server-provided keys, never DRM. */
 class DownloadCenter(private val store: Store, private val runtime: ModuleRuntime, private val proxy: ProxyServer) {
-    private val root = File(store.dir, "downloads").apply { mkdirs() }
+    private val defaultRoot = File(store.dir, "downloads").apply { mkdirs() }.absoluteFile
+    // Keep the destination independent of general settings/backup imports. Each task
+    // remembers its own root so switching drives never moves or loses existing media.
+    private var destination = store.readText("download-directory.txt")?.takeIf { it.isNotBlank() }
+        ?.let { File(it) }?.takeIf { it.isAbsolute } ?: defaultRoot
+    private fun taskRoot(t: JSONObject): File = t.optString("storageRoot").takeIf { it.isNotBlank() }
+        ?.let { File(it) }?.takeIf { it.isAbsolute } ?: defaultRoot
+    private fun taskFolder(id: String): File = File(tasks[id]?.let { taskRoot(it) } ?: defaultRoot, id)
+    @Synchronized fun changePath(selected: File): String {
+        require(!migrationActive()) { "请先结束当前迁移任务" }
+        val dir = DownloadDirectory.validate(selected)
+        require(tasks.keys.none { dir.toPath().startsWith(taskFolder(it).canonicalFile.toPath()) }) { "不能将下载位置设在已有剧集的内部文件夹" }
+        store.writeText("download-directory.txt", dir.absolutePath)
+        if(!sameRoot(destination,dir))migration=null
+        destination = dir
+        return dir.absolutePath
+    }
+    private var lastPersistNanos=0L
     private val tasks = LinkedHashMap<String, JSONObject>()
     private val running = HashSet<String>()
     private val calls = ConcurrentHashMap<String, Call>()
     private val executor = Executors.newFixedThreadPool(8) { r -> Thread(r,"video-cache").apply { isDaemon = true } }
-    private var closed = false
+    private val posterExecutor = Executors.newSingleThreadExecutor { r -> Thread(r,"offline-poster").apply { isDaemon = true } }
+    private val posterPending = HashSet<String>()
+    private val posterRetryAt = LinkedHashMap<String,Long>()
+    @Volatile private var closed = false
+    private val migrationExecutor = Executors.newSingleThreadExecutor { r -> Thread(r,"download-migration").apply { isDaemon=true } }
+    private data class MoveEntry(val id:String,val source:File,val type:String,val title:String)
+    private class MoveJob(val target:File,val entries:List<MoveEntry>) {
+        val control=MigrationControl()
+        val ids=entries.map{it.id}.toSet()
+        @Volatile var phase="preparing"
+        @Volatile var total=0L
+        @Volatile var copied=0L
+        @Volatile var done=0
+        @Volatile var current=""
+        @Volatile var error=""
+        @Volatile var warnings=0
+        @Volatile var warning=""
+        @Volatile var finished=false
+        fun snapshot():JSONObject=JSONObject().put("phase",if(finished)phase else if(control.cancelled)"cancelling" else if(control.paused)"paused" else phase)
+            .put("target",target.absolutePath).put("total",total).put("copied",copied).put("done",done).put("count",entries.size)
+            .put("current",current).put("error",error).put("warnings",warnings).put("warning",warning).put("finished",finished)
+    }
+    private var migration:MoveJob?=null
+    @Synchronized fun migrationActive()=migration?.finished==false
+    @Synchronized fun migrationStatus():JSONObject {
+        val roots=HashMap<File,Boolean>()
+        val remaining=tasks.values.count{it.optString("status")=="completed" && !roots.getOrPut(taskRoot(it)){sameRoot(taskRoot(it),destination)}}
+        return (migration?.snapshot()?:JSONObject().put("phase","idle").put("finished",true)).put("remaining",remaining).put("destination",destination.absolutePath)
+    }
+    private fun sameRoot(a:File,b:File)=a.absoluteFile==b.absoluteFile || runCatching{a.canonicalFile==b.canonicalFile}.getOrDefault(false)
+    @Synchronized fun migrationStart():JSONObject {
+        require(!closed&&!migrationActive()){ "已有迁移正在进行" }
+        val target=DownloadDirectory.validate(destination)
+        val entries=tasks.values.filter{it.optString("status")=="completed"&&!sameRoot(taskRoot(it),target)}.map{t->
+            val id=t.getString("id");MoveEntry(id,taskFolder(id),t.optString("type"),t.optJSONObject("drama")?.optString("title").orEmpty()+" · "+t.optJSONObject("chapter")?.optString("title").orEmpty())
+        }
+        require(entries.isNotEmpty()){ "没有需要迁移的已完成视频" }
+        require(entries.none{target.toPath().startsWith(it.source.canonicalFile.toPath())}){"目标不能在待迁移剧集目录内部"}
+        val job=MoveJob(target,entries);migration=job
+        migrationExecutor.execute{runMigration(job)}
+        return migrationStatus()
+    }
+    @Synchronized fun migrationAction(action:String):JSONObject {
+        val job=migration?:error("没有迁移任务")
+        if(!job.finished)when(action){"pause"->job.control.pause(true);"resume"->job.control.pause(false);"cancel"->job.control.cancel();else->error("未知迁移操作")}
+        return migrationStatus()
+    }
+    private fun migrating(id:String)=migration?.let{!it.finished&&id in it.ids}==true
+    private fun runMigration(job:MoveJob) {
+        var committedBytes=0L
+        try {
+            val plans=job.entries.map{e->
+                job.control.checkpoint()
+                require(!File(job.target,e.id).exists()){"目标已存在，不会覆盖：${File(job.target,e.id)}"}
+                val files=DownloadMigration.files(e.source)
+                LanCachePolicy.validate(e.type,e.source,true)
+                e to files
+            }
+            job.total=plans.sumOf{(_,files)->files.sumOf{it.length()}}
+            require(job.target.usableSpace>=job.total){"目标磁盘剩余空间不足"}
+            job.phase="copying"
+            for((entry,files) in plans){
+                job.control.checkpoint();job.current=entry.title
+                val stage=java.nio.file.Files.createTempDirectory(job.target.toPath(),".youmu-migrate-").toFile()
+                val target=File(job.target,entry.id)
+                try {
+                    DownloadMigration.copy(files,stage,job.control){n->job.copied+=n}
+                    LanCachePolicy.validate(entry.type,stage,true)
+                    // No checkpoint that waits while holding the task lock. A pause/cancel
+                    // racing a commit is handled before the next episode.
+                    while(true){
+                        job.control.checkpoint()
+                        val committed=synchronized(this){
+                            if(job.control.paused||job.control.cancelled||closed) false else {
+                                val t=tasks[entry.id]?:error("缓存任务不存在")
+                                require(t.optString("status")=="completed"&&taskFolder(entry.id)==entry.source){"缓存任务已经变化"}
+                                // Never replace an existing directory, even on the same disk.
+                                java.nio.file.Files.move(stage.toPath(),target.toPath())
+                                val old=t.opt("storageRoot")
+                                t.put("storageRoot",job.target.absolutePath)
+                                try{persist()}catch(e:Throwable){if(old==null)t.remove("storageRoot")else t.put("storageRoot",old);target.deleteRecursively();throw e}
+                                true
+                            }
+                        }
+                        if(committed)break
+                        if(closed)throw InterruptedException("软件关闭")
+                    }
+                    committedBytes=job.copied;job.done++
+                    // The new path is now durable. If Windows has an open handle,
+                    // keep any undeletable original and report it, rather than risk data loss.
+                    // Delete only the exact validated files, not unrelated content which
+                    // might have been added to the directory by another application.
+                    val removed=files.map{f->runCatching{java.nio.file.Files.deleteIfExists(f.toPath());true}.getOrDefault(false)}.all{it}
+                    val emptyRemoved=runCatching{java.nio.file.Files.deleteIfExists(entry.source.toPath());true}.getOrDefault(false)
+                    if(!removed||!emptyRemoved){
+                        job.warnings++;job.warning="部分旧文件未能删除，请关闭占用文件的程序后检查：${entry.source.absolutePath}"
+                    }
+                }finally{if(stage.exists()&&!stage.deleteRecursively()){job.warnings++;job.warning="临时文件未能清理：${stage.absolutePath}"}}
+            }
+            job.phase="completed"
+        }catch(e:Throwable){job.copied=committedBytes;job.phase=if(job.control.cancelled||e is InterruptedException)"cancelled" else "error";if(job.phase=="error")job.error=e.message?:"迁移失败"}
+        finally{job.finished=true}
+    }
     private val client = Http.client.newBuilder().readTimeout(60,java.util.concurrent.TimeUnit.SECONDS).callTimeout(0,java.util.concurrent.TimeUnit.SECONDS).build()
     init {
         val saved=store.readText("downloads.json")
@@ -30,46 +149,102 @@ class DownloadCenter(private val store: Store, private val runtime: ModuleRuntim
         for(i in 0 until data.length()) data.optJSONObject(i)?.let { t ->
             val id=t.optString("id"); if(validId(id)) {
                 val status=DownloadTaskPolicy.restoreStatus(t.optString("status"))
-                if(status==null) File(root,id).deleteRecursively() else {
+                if(status==null) File(taskRoot(t),id).deleteRecursively() else {
                     t.put("status",status).put("speed",0)
-                    if(status=="completed" && !outputFile(id,t.optString("type")).isFile) {
+                    if(status=="completed" && taskRoot(t).isDirectory && !File(File(taskRoot(t),id),if(t.optString("type")=="hls")"index.m3u8" else "media.mp4").isFile) {
                         t.put("status","error").put("error","缓存文件已被清理，请重新下载").put("bytes",0).put("progress",0)
                     }
                     tasks[id]=t
                 }
             }
         }
-        if(parsed.isSuccess && saved!=null) root.listFiles()?.filter { it.isDirectory && validId(it.name) && it.name !in tasks }?.forEach { it.deleteRecursively() }
+        if(parsed.isSuccess && saved!=null) defaultRoot.listFiles()?.filter { it.isDirectory && validId(it.name) && it.name !in tasks }?.forEach { it.deleteRecursively() }
         persist()
         proxy.cachedFile = { id, name -> fileFor(id,name) }
+        proxy.cachedOpen = { id,name -> openCached(id,name) }
         pump()
     }
     private fun validId(id:String)=Regex("[a-f0-9-]{36}").matches(id)
-    private fun folder(id:String)=File(root,id).apply { mkdirs() }
-    private fun outputFile(id:String,type:String)=File(File(root,id),if(type=="hls")"index.m3u8" else "media.mp4")
+    @Synchronized private fun folder(id:String):File {
+        val t=tasks[id]?:error("缓存任务不存在")
+        val base=taskRoot(t)
+        require(base.isDirectory){"下载目录不可用，请重新连接磁盘：${base.absolutePath}"}
+        return taskFolder(id).apply { require(isDirectory||mkdirs()){"无法创建下载文件夹：$absolutePath"} }
+    }
+    private fun outputFile(id:String,type:String)=File(taskFolder(id),if(type=="hls")"index.m3u8" else "media.mp4")
     @Synchronized private fun fileFor(id:String,name:String):File? {
         if(!validId(id)||!(LanCachePolicy.allowed(name)||name=="partial.m3u8"))return null
         val t=tasks[id]?:return null
         if(t.optString("status")=="deleted")return null
-        if(t.optString("status")!="completed" && !(t.optString("type")=="hls"&&File(root,"$id/partial.m3u8").isFile&&name!="index.m3u8"&&name!="media.mp4"))return null
-        return File(root,"$id/$name").takeIf { it.isFile }
+        if(t.optString("status")!="completed" && !(t.optString("type")=="hls"&&File(taskFolder(id),"partial.m3u8").isFile&&name!="index.m3u8"&&name!="media.mp4"))return null
+        return File(taskFolder(id),name).takeIf { it.isFile }
     }
-    @Synchronized private fun persist(){store.writeText("downloads.json", JSONArray(tasks.values.filter { DownloadTaskPolicy.blocksDuplicate(it.optString("status")) }.map { JSONObject(it.toString()) }).toString())}
-    fun path(): String = root.absolutePath
-    @Synchronized fun list():JSONArray=JSONArray(tasks.values.filter { DownloadTaskPolicy.blocksDuplicate(it.optString("status")) }.map { t ->
-        val copy=JSONObject(t.toString());val id=t.optString("id")
-        copy.put("partialPlayable",t.optString("type")=="hls" && File(root,"$id/partial.m3u8").isFile)
-        val cover=File(root,id).listFiles()?.firstOrNull{it.isFile&&LanCachePolicy.coverName.matches(it.name)}
-        if(cover!=null&&t.optString("status")=="completed")copy.optJSONObject("drama")?.put("localCover",proxy.cacheUrl(id,cover.name))
-        copy
-    })
+    @Synchronized private fun openCached(id:String,name:String):RandomAccessFile? = fileFor(id,name)?.let{runCatching{RandomAccessFile(it,"r")}.getOrNull()}
+    @Synchronized private fun persist(){store.writeText("downloads.json", JSONArray(tasks.values.filter { DownloadTaskPolicy.blocksDuplicate(it.optString("status")) }.map { JSONObject(it.toString()) }).toString());lastPersistNanos=System.nanoTime()}
+    @Synchronized fun path(): String = destination.absolutePath
+    private fun posterKey(t:JSONObject):String {
+        val d=t.optJSONObject("drama")?:JSONObject()
+        return t.optString("source")+"|"+d.optString("sourceId").ifBlank{d.optString("id").ifBlank{d.optString("title",d.optString("name"))}}
+    }
+    private fun posterFile(id:String):File? {
+        val dir=taskFolder(id)
+        return listOf("jpg","png","webp","gif").asSequence().map{File(dir,"cover.$it")}.firstOrNull{it.isFile&&it.length()>0}
+    }
+    // Resolve at most three pending groups on a background worker; never wait for a network
+    // poster in the synchronized downloads.list / local playback paths. Store one per group.
+    private fun queuePoster(t:JSONObject,key:String) {
+        if(closed||migrationActive()||posterPending.size>=3||key in posterPending||(posterRetryAt[key]?:0)>System.currentTimeMillis())return
+        val id=t.getString("id");val task=JSONObject(t.toString());posterPending.add(key)
+        posterExecutor.execute {
+            try {
+                val d=task.getJSONObject("drama");val fallback=d.optString("coverReferer").ifBlank{d.optString("referer")}
+                fun fetch(v:Any?):Pair<String,ByteArray>?=runCatching {
+                    val raw=when(v){is String->v;is JSONObject->v.optString("url").ifBlank{v.optString("address")};else->""}
+                    require(raw.isNotBlank())
+                    val ref=(v as? JSONObject)?.optString("referer")?.ifBlank{fallback}?:fallback
+                    val max=8L*1024*1024
+                    val bytes=if(raw.startsWith("data:image/",true)&&raw.substringBefore(',').endsWith(";base64",true)){
+                        val payload=raw.substringAfter(',');require(payload.length<=max*2);java.util.Base64.getDecoder().decode(payload)
+                    }else{
+                        val url=if(raw.startsWith("//"))"https:$raw" else if(raw.startsWith("https://")||raw.startsWith("http://"))raw else URI(ref).resolve(raw).toString()
+                        val uri=URI(url);require(uri.scheme in listOf("http","https")&&uri.host!=null&&uri.userInfo==null)
+                        val r=Http.request("GET",url,if(ref.startsWith("http"))mapOf("Referer" to ref)else emptyMap(),null,12000,true,max)
+                        require(r.status in 200..299);r.body
+                    }
+                    require(bytes.size.toLong()<=max);val ext=LanCachePolicy.imageExt(bytes)?:error("非图片响应");ext to bytes
+                }.getOrNull()
+                val result=listOf("cover","coverUrl","poster","pic").asSequence().mapNotNull{fetch(d.opt(it))}.firstOrNull()?:fetch(lanCover(task))
+                if(result!=null)synchronized(this){
+                    if(!closed&&!migrationActive()&&tasks[id]?.optString("status")=="completed"&&posterFile(id)==null){
+                        val dir=taskFolder(id);if(dir.isDirectory){val dest=File(dir,"cover.${result.first}");try{dest.writeBytes(result.second)}catch(e:Throwable){dest.delete();throw e}}
+                    }
+                }
+            }catch(_:Throwable){}finally{synchronized(this){posterPending.remove(key);posterRetryAt[key]=System.currentTimeMillis()+300000;while(posterRetryAt.size>4096)posterRetryAt.remove(posterRetryAt.keys.first())}}
+        }
+    }
+    @Synchronized fun list():JSONArray {
+        val visible=tasks.values.filter { DownloadTaskPolicy.blocksDuplicate(it.optString("status")) }
+        val covers=HashMap<String,String>();val completed=visible.filter{it.optString("status")=="completed"}.groupBy(::posterKey)
+        for((key,group) in completed){
+            for(t in group){val id=t.optString("id");val f=posterFile(id);if(f!=null){covers[key]=proxy.cacheUrl(id,f.name);break}}
+            if(key !in covers)queuePoster(group.first(),key)
+        }
+        return JSONArray(visible.map { t ->
+            val copy=JSONObject(t.toString());val id=t.optString("id")
+            copy.put("storageRoot",taskRoot(t).absolutePath)
+            copy.put("partialPlayable",t.optString("type")=="hls" && File(taskFolder(id),"partial.m3u8").isFile)
+            copy.optJSONObject("drama")?.remove("localCover")
+            covers[posterKey(t)]?.let{copy.optJSONObject("drama")?.put("localCover",it)}
+            copy
+        })
+    }
     internal data class LanEntry(val metadata:JSONObject,val directory:File)
     @Synchronized internal fun lanSnapshot(ids:List<String>):List<LanEntry>{
         require(ids.isNotEmpty()&&ids.size<=5000&&ids.distinct().size==ids.size){"请选择有效的已完成剧集（最多 5000 集）"}
         return ids.map{id->val t=tasks[id]?:error("缓存已不存在");require(t.optString("status")=="completed"){"只支持传输已完成缓存"}
-            val d=File(root,id);require(outputFile(id,t.optString("type")).isFile){"缓存文件不存在"}
+            val d=taskFolder(id);require(outputFile(id,t.optString("type")).isFile){"缓存文件不存在"}
             val m=JSONObject(t.toString());m.optJSONObject("drama")?.remove("localCover");m.optJSONObject("chapter")?.remove("offlineCacheId");m.optJSONObject("chapter")?.remove("cachePreferredLine")
-            m.remove("partialPlayable");LanEntry(m,d)
+            m.remove("partialPlayable");m.remove("storageRoot");LanEntry(m,d)
         }
     }
     internal fun lanCover(task:JSONObject):Any?=runCatching{
@@ -86,12 +261,17 @@ class DownloadCenter(private val store: Store, private val runtime: ModuleRuntim
             require(t.optString("source").isNotBlank()&&t.optJSONObject("drama")!=null&&t.optJSONObject("chapter")!=null){"剧集信息不完整"}
             val size=LanCachePolicy.validate(type,e.directory);val id=UUID.randomUUID().toString()
             t.optJSONObject("drama")?.remove("localCover");t.optJSONObject("chapter")?.remove("offlineCacheId");t.optJSONObject("chapter")?.remove("cachePreferredLine")
-            t.put("id",id).put("status","completed").put("bytes",size).put("total",size).put("totalEstimated",false).put("progress",100).put("speed",0);t.remove("error");t.remove("partialPlayable")
+            t.put("storageRoot",destination.absolutePath).put("id",id).put("status","completed").put("bytes",size).put("total",size).put("totalEstimated",false).put("progress",100).put("speed",0);t.remove("error");t.remove("partialPlayable")
             Triple(id,t,e.directory)
         }
         val published=ArrayList<String>()
-        try{for((id,t,dir) in prepared){java.nio.file.Files.move(dir.toPath(),File(root,id).toPath());published.add(id);tasks[id]=t};persist()}
-        catch(e:Throwable){published.forEach{tasks.remove(it);File(root,it).deleteRecursively()};runCatching{persist()};throw e}
+        try {
+            require(destination.isDirectory){"下载目录不可用，请重新连接磁盘"}
+            for((id,t,dir) in prepared){
+                DownloadDirectory.publish(dir,File(taskRoot(t),id))
+                published.add(id);tasks[id]=t
+            };persist()
+        } catch(e:Throwable){published.forEach{taskFolder(it).deleteRecursively();tasks.remove(it)};runCatching{persist()};throw e}
         return published.size
     }
     @Synchronized internal fun lanRemoveSent(ids:List<String>){
@@ -110,13 +290,14 @@ class DownloadCenter(private val store: Store, private val runtime: ModuleRuntim
             val existing=tasks.values.firstOrNull { DownloadTaskPolicy.blocksDuplicate(it.optString("status")) && it.optString("key")==key }
             if(existing!=null) {
                 val oldId=existing.optString("id");val status=existing.optString("status")
-                if(status=="error" || status=="paused" || (status=="completed"&&!outputFile(oldId,existing.optString("type")).isFile)) {
+                if(!migrating(oldId) && (status=="error" || status=="paused" || (status=="completed"&&!outputFile(oldId,existing.optString("type")).isFile))) {
                     existing.put("status","queued").put("speed",0).remove("error");added.put(oldId)
                 }
                 continue
             }
+            require(destination.isDirectory){"下载目录不可用，请重新连接磁盘或更改下载位置"}
             val id=UUID.randomUUID().toString()
-            val t=JSONObject().put("id",id).put("key",key).put("source",source).put("drama",drama).put("chapter",chapter)
+            val t=JSONObject().put("storageRoot",destination.absolutePath).put("id",id).put("key",key).put("source",source).put("drama",drama).put("chapter",chapter)
                 .put("index",chapter.optInt("currentEpisode",i+1)).put("status","queued").put("bytes",0).put("total",0).put("speed",0).put("progress",0)
             tasks[id]=t;added.put(id)
         }
@@ -124,11 +305,12 @@ class DownloadCenter(private val store: Store, private val runtime: ModuleRuntim
     }
     @Synchronized fun action(p:JSONObject):Boolean {
         val ids=p.optJSONArray("ids")?.let{a->(0 until a.length()).map{a.optString(it)}}?:tasks.keys.toList()
+        require(ids.none{migrating(it)&&p.optString("action")=="delete"}){"迁移期间无法删除相关缓存，请先结束迁移"}
         for(id in ids) { val t=tasks[id]?:continue
             when(p.optString("action")) {
                 "pause" -> if(t.optString("status") in listOf("queued","downloading")){t.put("status","paused").put("speed",0);calls[id]?.cancel()}
                 "resume" -> if(t.optString("status") in listOf("paused","error")){t.put("status","queued").remove("error")}
-                "delete" -> { t.put("status","deleted");calls[id]?.cancel();if(id !in running){tasks.remove(id);File(root,id).deleteRecursively()} }
+                "delete" -> { t.put("status","deleted");calls[id]?.cancel();if(id !in running){taskFolder(id).deleteRecursively();tasks.remove(id)} }
             }
         }
         persist();pump();return true
@@ -136,8 +318,10 @@ class DownloadCenter(private val store: Store, private val runtime: ModuleRuntim
     @Synchronized fun play(id:String):JSONObject {
         val t=tasks[id]?:error("缓存不存在")
         val hls=t.optString("type")=="hls"
+        require(taskRoot(t).isDirectory){"下载目录不可用，请重新连接磁盘"}
         val complete=t.optString("status")=="completed"
-        require(complete || (t.optString("status")!="deleted" && hls && File(root,"$id/partial.m3u8").isFile)){"尚无完整可播放分片；MP4 需缓存完成"}
+        require(complete || (t.optString("status")!="deleted" && hls && File(taskFolder(id),"partial.m3u8").isFile)){"尚无完整可播放分片；MP4 需缓存完成"}
+        require(!complete || outputFile(id,t.optString("type")).isFile){"缓存文件不存在，请重新下载"}
         return JSONObject().put("url",proxy.cacheUrl(id,if(!complete)"partial.m3u8" else if(hls)"index.m3u8" else "media.mp4")).put("hls",hls).put("partial",!complete)
     }
     @Synchronized fun pump(){
@@ -156,7 +340,10 @@ class DownloadCenter(private val store: Store, private val runtime: ModuleRuntim
     @Synchronized private fun update(id:String, fields:JSONObject){
         val t=tasks[id]?:return
         if(t.optString("status")!="downloading")return
-        for(k in fields.keys())t.put(k,fields.opt(k));persist()
+        for(k in fields.keys())t.put(k,fields.opt(k))
+        // Keep live counters in memory; durable task state/type changes still flush immediately.
+        // Rewriting the entire library for every 750ms progress tick blocks local range opens.
+        if(fields.has("status")||fields.has("type")||System.nanoTime()-lastPersistNanos>=3_000_000_000L)persist()
     }
     private fun open(id:String,url:String,extra:Map<String,String> = emptyMap()):Response {
         check(id);val b=Request.Builder().url(url).header("Accept-Encoding","identity")
@@ -201,7 +388,7 @@ class DownloadCenter(private val store: Store, private val runtime: ModuleRuntim
             if(type=="hls")hls(id,m.getString("url")) else try{mp4(id,m.getString("url"))}catch(_:PlaylistDetected){update(id,JSONObject().put("type","hls"));hls(id,m.getString("url"))}
             update(id,JSONObject().put("status","completed").put("progress",100).put("speed",0))
         }catch(e:Throwable){if(active(id))update(id,JSONObject().put("status","error").put("error",e.message?:"下载失败").put("speed",0))}
-        finally{calls.remove(id);synchronized(this){running.remove(id);if(tasks[id]?.optString("status")=="deleted"){tasks.remove(id);File(root,id).deleteRecursively()};persist();pump()}}
+        finally{calls.remove(id);synchronized(this){running.remove(id);if(tasks[id]?.optString("status")=="deleted"){taskFolder(id).deleteRecursively();tasks.remove(id)};persist();pump()}}
     }
     private class PlaylistDetected:RuntimeException()
     private fun mp4(id:String,url:String){
@@ -278,5 +465,5 @@ class DownloadCenter(private val store: Store, private val runtime: ModuleRuntim
         }
         val tmp=File(dir,"index.m3u8.tmp");tmp.writeText(plan.lines.joinToString("\n"));val output=File(dir,"index.m3u8");output.delete();require(tmp.renameTo(output)){"缓存列表写入失败"};update(id,stats(bytes,bytes,0).put("totalEstimated",false))
     }
-    @Synchronized fun close(){closed=true;calls.values.forEach{it.cancel()};executor.shutdownNow();persist()}
+    @Synchronized fun close(){closed=true;migration?.control?.cancel();migrationExecutor.shutdownNow();posterExecutor.shutdownNow();calls.values.forEach{it.cancel()};executor.shutdownNow();persist()}
 }

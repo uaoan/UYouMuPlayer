@@ -15,6 +15,7 @@ class Core(dataDir: File, val platformName: String) {
     val downloads: DownloadCenter
     private val lan: LanTransfer
     private val watch: LanTransfer
+    private val migrationLanLock=Any()
     private val dlna= DlnaController(proxy)
 
     init {
@@ -63,7 +64,7 @@ class Core(dataDir: File, val platformName: String) {
             "lan.start" -> return lan.start()
             "lan.status" -> return lan.status()
             "lan.discover" -> return lan.discover(p.optString("ip"))
-            "lan.send" -> return lan.send(p)
+            "lan.send" -> return synchronized(migrationLanLock){require(p.optString("kind")!="cache"||!downloads.migrationActive()){ "请先结束本地迁移" };lan.send(p)}
             "lan.confirm" -> return lan.confirm(p)
             "lan.action" -> return lan.action(p)
             "lan.cancel" -> {lan.cancel();return true}
@@ -76,6 +77,12 @@ class Core(dataDir: File, val platformName: String) {
             "data.fetch" -> return AppTransfer.fetch(p.getString("url"))
             "data.upload" -> return AppTransfer.upload(p.getString("url"),store.exportViewingData().toString(2))
             "app.remoteConfig" -> return remoteApp.check()
+            "app.updateLog" -> {
+                val url = "https://pub-eb04bc07615c478999ef6ea4cc366e3b.r2.dev/json/%E4%BC%98%E5%B9%95/update_log.json"
+                val response = Http.request("GET", url, mapOf("Accept" to "application/json", "Cache-Control" to "no-cache"), null, 15000, true, 2L * 1024 * 1024)
+                require(response.status in 200..299) { "HTTP ${response.status}" }
+                return JSONArray(String(response.body, Charsets.UTF_8).removePrefix("\uFEFF"))
+            }
             "layout.export" -> return store.exportLayout()
             "layout.import" -> return store.importLayout(p.getJSONObject("data").toString())
             "layout.backup" -> return store.backupLayout()
@@ -102,6 +109,13 @@ class Core(dataDir: File, val platformName: String) {
             "cast.command" -> return dlna.command(p)
             "downloads.list" -> return downloads.list()
             "downloads.path" -> return downloads.path()
+            "downloads.migration.status" -> return downloads.migrationStatus()
+            "downloads.migration.start" -> return synchronized(migrationLanLock){
+                require(platformName=="windows"){"仅 Windows 支持本地迁移"}
+                val status=lan.status();require(status.optString("phase")=="idle"||status.optBoolean("finished")){"请先结束局域网传输"}
+                downloads.migrationStart()
+            }
+            "downloads.migration.action" -> return downloads.migrationAction(p.getString("action"))
             "downloads.add" -> return downloads.add(p)
             "downloads.action" -> return downloads.action(p)
             "downloads.play" -> return downloads.play(p.getString("id"))

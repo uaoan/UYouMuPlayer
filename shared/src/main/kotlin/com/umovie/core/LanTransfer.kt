@@ -206,12 +206,12 @@ internal class LanTransfer(private val store:Store,private val downloads:Downloa
         var ready=c.text();var prep=0;while(ready=="prepare"){require(++prep<=count);ready=c.text()};require(ready.startsWith("ready:"));val total=ready.substringAfter(':').toLong();require(total>=initial&&total<=MAX_CACHE&&total-initial<=count*MAX_COVER){"传输大小不符"}
         j.set("phase" to "transfer","bytes" to total,"received" to 0L)
         var received=0L;fun progress(n:Long){j.flow.check();received+=n;require(received<=total){"实际大小超过声明"};j.progress(n,received)}
-        val stage=store.file("lan-receive/${j.id}");try{
+        val stage=if(kind=="cache") File(downloads.path(),".youmu-lan-${j.id}") else store.file("lan-receive/${j.id}");try{
             if(kind!="cache"){
                 val output=ByteArrayOutputStream(total.toInt());j.flow.receive(c,output,total,::progress);require(c.text()=="finish")
                 j.flow.check();j.set("phase" to "committing");when(kind){"layout"->store.importLayout(output.toString("UTF-8"));"modules"->{val result=requireNotNull(moduleStore).importBundle(output.toByteArray());require(result.getJSONArray("failed").length()==0){"部分模块安装失败："+result.getJSONArray("failed").toString()}};else->store.importViewingData(output.toString("UTF-8"),j.replace)}
             }else{
-                stage.mkdirs();require(stage.usableSpace>=total){"接收端存储空间不足"};val entries=ArrayList<DownloadCenter.LanEntry>()
+                require(stage.parentFile?.isDirectory==true){"下载目录不可用"};require(stage.mkdir()){"无法创建接收目录"};require(stage.usableSpace>=total){"接收端存储空间不足"};val entries=ArrayList<DownloadCenter.LanEntry>()
                 for(i in 0 until count){val meta=JSONObject(c.text());val n=c.text().toInt();require(n in 1..30004);val dir=File(stage,i.toString()).apply{mkdirs()};val names=HashSet<String>()
                     repeat(n){val f=JSONObject(c.text());val name=f.getString("name");val size=f.getLong("size");require(LanCachePolicy.allowed(name)&&names.add(name)&&size>0&&size<=total-received&&size<=stage.usableSpace&&(!LanCachePolicy.coverName.matches(name)||size<=MAX_COVER)){"文件名、大小或存储空间无效"}
                         File(dir,name).outputStream().use{j.flow.receive(c,it,size,::progress);it.fd.sync()};if(LanCachePolicy.coverName.matches(name))require(LanCachePolicy.imageExt(File(dir,name).readBytes())==name.substringAfter('.')){"封面格式无效"}
