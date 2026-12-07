@@ -26,14 +26,7 @@ import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.BackEventCompat
-import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -227,103 +220,94 @@ class MainActivity : ComponentActivity() {
             }
         })
 
-        setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
-                Surface(modifier = Modifier.fillMaxSize(), color = androidx.compose.ui.graphics.Color(0xFF0E1013)) {
-                    AndroidView(
-                        modifier = Modifier.fillMaxSize(),
-                        factory = { ctx ->
-                            val container = FrameLayout(ctx).apply { setBackgroundColor(0xFF0E1013.toInt()) }
-                            contentFrame = container
-                            ViewCompat.setOnApplyWindowInsetsListener(container) { v, insets ->
-                                val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-                                                                val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-                                val left = if (immersivePlayback) 0 else safe.left
-                                val top = if (immersivePlayback || playerEdgeToEdge) 0 else safe.top
-                                val statusTop = if (immersivePlayback || !playerEdgeToEdge) 0 else insets.getInsets(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout()).top
-                                val cssTop = statusTop / resources.displayMetrics.density
-                                if(playerEdgeToEdge)emit("playerInsets", JSONObject().put("top",cssTop).toString())
-                                val right = if (immersivePlayback) 0 else safe.right
-                                val bottom = if (immersivePlayback) 0 else maxOf(safe.bottom, ime.bottom)
-                                v.setPadding(left, top, right, bottom)
-                                WindowInsetsCompat.CONSUMED
-                            }
-                            val browser = WebView(ctx).apply {
-                                webView = this
-                                settings.javaScriptEnabled = true
-                                settings.domStorageEnabled = true
-                                settings.mediaPlaybackRequiresUserGesture = false
-                                settings.allowFileAccess = false
-                                settings.allowContentAccess = false
-                                settings.useWideViewPort = true
-                                settings.loadWithOverviewMode = false
-                                setInitialScale(0)
-                                settings.textZoom = 100
-                                settings.userAgentString = settings.userAgentString + " UMovie/1.0"
-                                settings.setSupportZoom(false)
-                                overScrollMode = android.view.View.OVER_SCROLL_NEVER
-                                isLongClickable = false
-                                setBackgroundColor(0xFF0E1013.toInt())
-                                settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                                webChromeClient = object : WebChromeClient() {
-                                    override fun onConsoleMessage(message: ConsoleMessage): Boolean {
-                                        if (message.messageLevel() == ConsoleMessage.MessageLevel.ERROR)
-                                            startupLog("JS ${message.lineNumber()}: ${message.message()}")
-                                        return true
-                                    }
-                                }
-                                webViewClient = object : WebViewClient() {
-                                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-                                        request.isForMainFrame && request.url.toString() != core.proxy.uiUrl
-                                    override fun onPageFinished(view: WebView, url: String) {
-                                        if (url != core.proxy.uiUrl) return
-                                        startupLog("page finished")
-                                        view.requestLayout()
-                                        view.invalidate()
-                                        view.evaluateJavascript("if(typeof startUi==='function'){startUi();} if(typeof boot==='function'){boot();}", null)
-                                    }
-                                    override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
-                                        if (request.isForMainFrame) {
-                                            startupLog("main frame error ${error.errorCode}: ${error.description}")
-                                            startupLog("本地页面加载失败：${error.description}（${error.errorCode}）")
-                                            pageReady = false
-                                            startupPanel?.animate()?.cancel()
-                                            startupPanel?.alpha = 1f
-                                            startupPanel?.visibility = View.VISIBLE
-                                        }
-                                    }
-                                    override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
-                                        if (request.isForMainFrame) {
-                                            startupLog("main frame HTTP ${response.statusCode}")
-                                            startupLog("本地页面 HTTP ${response.statusCode}")
-                                            pageReady = false
-                                            startupPanel?.animate()?.cancel()
-                                            startupPanel?.alpha = 1f
-                                            startupPanel?.visibility = View.VISIBLE
-                                        }
-                                    }
-                                }
-                                addJavascriptInterface(Bridge(), "__bridge")
-                            }
-                            container.addView(browser, FrameLayout.LayoutParams(-1, -1))
-                            exo = NativePlayback(this, container, browser) { data -> emit("nativePlayback", data.toString()) }
-                            val recovery = LinearLayout(ctx).apply {
-                                orientation = LinearLayout.VERTICAL
-                                setPadding(24, 36, 24, 24)
-                                setBackgroundColor(0xFF0E1013.toInt())
-                                repeat(6) { index ->
-                                    addView(View(ctx).apply { background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = 16f; setColor(0xFF252A33.toInt()) }; alpha=0.9f }, LinearLayout.LayoutParams(-1, if(index==0) 64 else 100).apply { bottomMargin=18 })
-                                }
-                            }
-                            startupPanel = recovery
-                            container.addView(recovery, FrameLayout.LayoutParams(-1, -1))
-                            container.post { ViewCompat.requestApplyInsets(container); beginPageLoad() }
-                            container
-                        }
-                    )
+        val container = FrameLayout(this).apply { setBackgroundColor(0xFF0E1013.toInt()) }
+        contentFrame = container
+        ViewCompat.setOnApplyWindowInsetsListener(container) { v, insets ->
+            val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            val left = if (immersivePlayback) 0 else safe.left
+            val top = if (immersivePlayback || playerEdgeToEdge) 0 else safe.top
+            val statusTop = if (immersivePlayback || !playerEdgeToEdge) 0 else insets.getInsets(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout()).top
+            val cssTop = statusTop / resources.displayMetrics.density
+            if(playerEdgeToEdge)emit("playerInsets", JSONObject().put("top",cssTop).toString())
+            val right = if (immersivePlayback) 0 else safe.right
+            val bottom = if (immersivePlayback) 0 else maxOf(safe.bottom, ime.bottom)
+            v.setPadding(left, top, right, bottom)
+            WindowInsetsCompat.CONSUMED
+        }
+        val browser = WebView(this).apply {
+            webView = this
+            settings.javaScriptEnabled = true
+            // Keep the normal hardware-accelerated WebView; do not force a whole-view bitmap layer.
+            setLayerType(View.LAYER_TYPE_NONE, null)
+            settings.domStorageEnabled = true
+            settings.mediaPlaybackRequiresUserGesture = false
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.useWideViewPort = true
+            settings.loadWithOverviewMode = false
+            setInitialScale(0)
+            settings.textZoom = 100
+            settings.userAgentString = settings.userAgentString + " UMovie/1.0"
+            settings.setSupportZoom(false)
+            overScrollMode = android.view.View.OVER_SCROLL_NEVER
+            isLongClickable = false
+            setBackgroundColor(0xFF0E1013.toInt())
+            settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            webChromeClient = object : WebChromeClient() {
+                override fun onConsoleMessage(message: ConsoleMessage): Boolean {
+                    if (message.messageLevel() == ConsoleMessage.MessageLevel.ERROR)
+                        startupLog("JS ${message.lineNumber()}: ${message.message()}")
+                    return true
                 }
             }
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                    request.isForMainFrame && request.url.toString() != core.proxy.uiUrl
+                override fun onPageFinished(view: WebView, url: String) {
+                    if (url != core.proxy.uiUrl) return
+                    startupLog("page finished")
+                    view.requestLayout()
+                    view.invalidate()
+                    view.evaluateJavascript("if(typeof startUi==='function'){startUi();} if(typeof boot==='function'){boot();}", null)
+                }
+                override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
+                    if (request.isForMainFrame) {
+                        startupLog("main frame error ${error.errorCode}: ${error.description}")
+                        startupLog("本地页面加载失败：${error.description}（${error.errorCode}）")
+                        pageReady = false
+                        startupPanel?.animate()?.cancel()
+                        startupPanel?.alpha = 1f
+                        startupPanel?.visibility = View.VISIBLE
+                    }
+                }
+                override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+                    if (request.isForMainFrame) {
+                        startupLog("main frame HTTP ${response.statusCode}")
+                        startupLog("本地页面 HTTP ${response.statusCode}")
+                        pageReady = false
+                        startupPanel?.animate()?.cancel()
+                        startupPanel?.alpha = 1f
+                        startupPanel?.visibility = View.VISIBLE
+                    }
+                }
+            }
+            addJavascriptInterface(Bridge(), "__bridge")
         }
+        container.addView(browser, FrameLayout.LayoutParams(-1, -1))
+        exo = NativePlayback(this, container, browser) { data -> emit("nativePlayback", data.toString()) }
+        val recovery = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(24, 36, 24, 24)
+            setBackgroundColor(0xFF0E1013.toInt())
+            repeat(6) { index ->
+                addView(View(this@MainActivity).apply { background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = 16f; setColor(0xFF252A33.toInt()) }; alpha=0.9f }, LinearLayout.LayoutParams(-1, if(index==0) 64 else 100).apply { bottomMargin=18 })
+            }
+        }
+        startupPanel = recovery
+        container.addView(recovery, FrameLayout.LayoutParams(-1, -1))
+        setContentView(container)
+        container.post { ViewCompat.requestApplyInsets(container); beginPageLoad() }
     }
 
     @android.annotation.TargetApi(34)
@@ -522,7 +506,7 @@ class MainActivity : ComponentActivity() {
                     val bg = runCatching { android.graphics.Color.parseColor(p.optString("background")) }.getOrElse { if (light) 0xFFF4F5F7.toInt() else 0xFF0E1013.toInt() }
                     lightStatusBars = light
                     contentFrame?.setBackgroundColor(bg)
-                    if(!playerEdgeToEdge) webView?.setBackgroundColor(bg)
+                    exo?.setOpaqueBackground(bg) ?: webView?.setBackgroundColor(bg)
                     WindowInsetsControllerCompat(window, window.decorView).apply {
                         isAppearanceLightStatusBars = light && !playerEdgeToEdge
                         isAppearanceLightNavigationBars = light
@@ -599,7 +583,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        if(::core.isInitialized)core.stopLan()
+        if(::core.isInitialized){core.stopLan();if(isFinishing)core.logvar.stop()}
         exo?.close(); exo = null
         startupGeneration++
         mainHandler.removeCallbacksAndMessages(null)

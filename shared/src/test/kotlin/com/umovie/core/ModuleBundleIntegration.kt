@@ -24,8 +24,8 @@ fun main() {
         }
         first.install(JSONObject().put("id","restricted_fixture").put("name","fixture").put("version","1.0").put("adult",true),"module.exports = {};")
         first.install(JSONObject().put("id","unknown_fixture").put("name","fixture").put("version","1.0"),"module.exports = {};")
-        check(runCatching { first.exportZip(listOf("fixture_a","restricted_fixture")) }.isFailure)
-        check(runCatching { first.exportZip(listOf("unknown_fixture")) }.isFailure)
+        val all = first.exportZip(listOf("fixture_a","restricted_fixture","unknown_fixture"))
+        ZipInputStream(all.inputStream()).use { zip -> check(generateSequence { zip.nextEntry?.name }.count()==6) }
         val result=second.importBundle(multi)
         check(result.getJSONArray("installed").length()==2 && result.getJSONArray("failed").length()==0)
         check(second.manifest("fixture_b")!=null && second.mainJs("fixture_b")==first.mainJs("fixture_b"))

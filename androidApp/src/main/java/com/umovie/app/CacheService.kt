@@ -19,6 +19,16 @@ object AppCore {
         value?.let{return it}
         val app=context.applicationContext
         return Core(File(app.filesDir,"data"),"android").also { c ->
+            c.logvar.androidNode=File(app.applicationInfo.nativeLibraryDir,"liblogvar_node.so")
+            c.logvar.androidSdk=android.os.Build.VERSION.SDK_INT
+            c.logvar.androidAbi=runCatching {
+                val node=c.logvar.androidNode ?: error("missing")
+                node.inputStream().use { stream ->
+                    val header=ByteArray(20); java.io.DataInputStream(stream).readFully(header)
+                    require(header[0]==127.toByte() && header[1]==69.toByte() && header[2]==76.toByte() && header[3]==70.toByte())
+                    when (header[18].toInt() and 255) { 183 -> "arm64-v8a"; 40 -> "armeabi-v7a"; else -> error("unsupported ELF") }
+                }
+            }.getOrElse { (if(android.os.Process.is64Bit()) android.os.Build.SUPPORTED_64_BIT_ABIS else android.os.Build.SUPPORTED_32_BIT_ABIS).firstOrNull().orEmpty() }
             c.proxy.uiReader={ name -> runCatching{app.assets.open(name).use{it.readBytes()}}.getOrNull() };value=c
         }
     }

@@ -168,7 +168,6 @@ class ModuleStore(private val store: Store,
         val custom = meta().optJSONObject("custom") ?: JSONObject()
         val entries = ids.distinct().map { id ->
             val mf = manifest(id) ?: error("模块未安装：$id")
-            require(mf.opt("adult") == false) { "本次导出仅支持明确标注为非限制级的普通影视模块，请重新选择" }
             val title = custom.optJSONObject(id)?.optString("name").orEmpty()
                 .ifBlank { mf.optString("name", id).ifBlank { id } }
             Triple(id, mf, title)

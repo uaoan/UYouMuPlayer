@@ -23,7 +23,7 @@ var Bridge = {
   call: function (method, params) {
     return new Promise(function (resolve, reject) {
       var id = ++Bridge.seq;
-      var timer = setTimeout(function () { delete Bridge.cbs[id]; reject(new Error("请求超时，请重试")); }, /^(app\.info|settings\.all)$/.test(method) ? 12000 : method === "device.chooseDownloadFolder" ? 600000 : 90000);
+      var timer = setTimeout(function () { delete Bridge.cbs[id]; reject(new Error("请求超时，请重试")); }, /^(app\.info|settings\.all)$/.test(method) ? 12000 : method === "device.chooseDownloadFolder" ? 600000 : /^logvar\./.test(method) ? 150000 : 90000);
       Bridge.cbs[id] = function (res) {
         clearTimeout(timer);
         if (res && res.ok) resolve(res.data);
@@ -76,14 +76,30 @@ var Settings = {
     if(window.WatchTogether)WatchTogether.setting(key,value);
   }
 };
+function preferredPlayerEngine(){return isDesktop()?"web":Settings.get("playerEngine","exo");}
+function preferredDecoderMode(){return Settings.get("decoderMode","software");}
 function softwareFrameRate(){var n=Number(Settings.get("softwareFrameRate",0));return [20,30,60,90,120,180,240].includes(n)?n:0;}
+var APPEARANCES=[
+ {id:"studio",name:"映室 · Studio",desc:"暖色电影刊物 · 精致线性分区"},
+ {id:"classic",name:"经典 · Classic",desc:"清爽蓝调 · 紧凑海报与轻量导航"},
+ {id:"glass",name:"澄光 · Glass",desc:"冰蓝半透明 · 悬浮卡片与胶囊导航"},
+ {id:"bloom",name:"万象 · Bloom",desc:"植物绿 · 宽松画廊与柔和分组"},
+ {id:"mono",name:"墨格 · Mono",desc:"高对比 · 硬朗网格与方形按钮"},
+ {id:"aurora",name:"极光 · Aurora",desc:"紫蓝渐变 · 宽幅横向海报"},
+ {id:"paper",name:"书影 · Paper",desc:"纸张与墨色 · 编辑式横排图文"},
+ {id:"noir",name:"午夜 · Noir",desc:"深红剧院 · 大海报与聚焦式导航"},
+ {id:"retro",name:"像素 · Retro",desc:"青橙复古 · 窄卡片、硬边与刻度"},
+ {id:"tide",name:"潮汐 · Tide",desc:"海盐青 · 留白式卡片与侧栏"}
+];
+function gridLayoutConfig(page){var raw=Settings.get("gridLayout:"+page,{})||{},out={};[["columns",0,16],["width",0,420],["height",0,600],["font",0,28],["lines",0,5]].forEach(function(x){var n=Math.round(Number(raw[x[0]])||0);out[x[0]]=Math.min(x[2],Math.max(x[1],n));});out.mode=raw.mode==="list"?"list":"grid";out.align=["left","center","right"].includes(raw.align)?raw.align:"auto";return out;}
+function applyGridLayout(root,page,config){if(!root||!["home","category","search"].includes(page))return;var c=config||gridLayoutConfig(page);root.dataset.gridCustom=(c.mode==="list"||[c.columns,c.width,c.height,c.font,c.lines].some(Boolean))?"yes":"no";root.dataset.gridGeometry=(c.mode!=="list"&&(c.columns||c.width||c.height))?"yes":"no";Object.keys(c).forEach(function(k){root.dataset["grid"+k[0].toUpperCase()+k.slice(1)]=String(c[k]);root.style.setProperty("--grid-"+k,c[k]+(["width","height","font"].includes(k)?"px":""));});if(root.__checkPagination)root.__checkPagination();}
 function applyTheme() {
   var t = Settings.get("theme", "dark");
   if (t === "system" && window.matchMedia) {
     t = window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
   }
   document.body.classList.toggle("light", t === "light");
-  ["studio","glass","bloom","mono"].forEach(function(n){document.body.classList.toggle("appearance-"+n,Settings.get("appearance","studio")===n);});
+  APPEARANCES.filter(function(a){return a.id!=="classic";}).map(function(a){return a.id;}).forEach(function(n){document.body.classList.toggle("appearance-"+n,Settings.get("appearance","studio")===n);});
   if (App.ready && !isDesktop()) call("device.systemBars",{light:t==="light",background:getComputedStyle(document.body).getPropertyValue("--bg").trim()}).catch(function(){});
 }
 
@@ -222,10 +238,10 @@ function toast(msg, ms) {
 
 /* ---------- overlays ---------- */
 var Overlays = [];
-function closeTopOverlay() {
+function closeTopOverlay(navigateBack) {
   if (Overlays.length === 0) return false;
   var top = Overlays[Overlays.length - 1];
-  top();
+  if (!navigateBack || !top.onBack || !top.onBack()) top();
   return true;
 }
 function confirmDlg(opts) {
@@ -281,8 +297,8 @@ function sheet(opts) {
   var playerOpen = document.body.classList.contains("player-open") || (window.Player && Player.active);
   var desktopModal=playerOpen&&isDesktop();
   function usable(a){if(!a||!a.isConnected)return false;var r=a.getBoundingClientRect();return r.width>0&&r.height>0&&r.bottom>0&&r.top<innerHeight;}
-  var anchor=opts.menuAnchor||(desktopModal&&(opts.anchor||window.PlayerMenuAnchor));
-  if(desktopModal&&!opts.menuAnchor&&!usable(anchor))anchor=document.querySelector(".player-stage #p-more");
+  var anchor=opts.unanchored?null:opts.menuAnchor||(desktopModal&&(opts.anchor||window.PlayerMenuAnchor));
+  if(desktopModal&&!opts.unanchored&&!opts.menuAnchor&&!usable(anchor))anchor=document.querySelector(".player-stage #p-more");
   var side = opts.menuAnchor ? false : playerOpen ? playerFS&&!desktopModal : (opts.forceRight || (opts.right && wideScreen()));
   var cls = "sheet" + (side ? " right" : "") + ((desktopModal||opts.menuAnchor) ? (anchor?" center player-anchor-v12":" center player-float-v11") : (!playerOpen && !side && opts.center && wideScreen() ? " center" : ""));
   var box = el('<div class="' + cls + '">' +
@@ -292,7 +308,7 @@ function sheet(opts) {
   var body = box.querySelector(".sheet-body");
   if (typeof opts.body === "string") body.innerHTML = opts.body;
   else if (opts.body) body.appendChild(opts.body);
-  var overlayLevel=200+root.querySelectorAll(".sheet,.sheet-mask").length*2;
+  var overlayLevel=Array.from(root.querySelectorAll(".sheet,.sheet-mask")).reduce(function(level,node){return Math.max(level,(Number(node.style.zIndex)||200)+1);},200);
   mask.style.zIndex=overlayLevel;box.style.zIndex=overlayLevel+1;
   root.appendChild(mask);
   root.appendChild(box);
@@ -309,7 +325,7 @@ function sheet(opts) {
     box.style.setProperty("--menu-opacity",String(opts.menuAnchor?1:Math.max(.35,Math.min(1,Settings.get("playerMenuOpacity",94)/100))));
     box.style.setProperty("--menu-left",left+"px");box.style.setProperty("--menu-width",width+"px");
     box.style.setProperty("--anchor-edge",(bottom?innerHeight-ar.top+gap:ar.bottom+gap)+"px");
-    box.style.setProperty("--menu-max-height",Math.min(innerHeight*.82,available)+"px");
+    box.style.setProperty("--menu-max-height",Math.min(innerHeight*(opts.menuHeightRatio||.82),available)+"px");
     box.style.setProperty("--arrow-x",Math.max(14,Math.min(width-14,ar.left+ar.width/2-left))+"px");
   }
   if(opts.menuAnchor)box.classList.add("app-anchor-menu");
@@ -329,6 +345,7 @@ function sheet(opts) {
     setTimeout(function () { mask.remove(); box.remove(); }, 280);
     if (opts.onClose) opts.onClose();
   }
+  close.onBack=opts.onBack;
   Overlays.push(close);
   mask.addEventListener("click", close);
   var cb = box.querySelector('[data-a="close"]');
@@ -431,12 +448,14 @@ var Router = {
     } else if(!cached && entry.page!=="player")root.classList.add("route-enter-v7");
     if(exit)animateRouteExit(exit,root);
     if(cached && entry.page==="downloads"){root.scrollTop=entry.scroll||0;if(root.__resume)root.__resume();}
+    applyGridLayout(root,entry.page);
+    if(root.__checkPagination)root.__checkPagination();
     reportLayout(root, entry.page);
     if(window.WatchTogether)WatchTogether.route(entry);
   }
 };
 function handleBack() {
-  if (closeTopOverlay()) return;
+  if (closeTopOverlay(true)) return;
   if (Player.active && Player.handleBack()) return;
   if (!Router.back()) {
     if(isDesktop())return;
@@ -584,15 +603,13 @@ function coverImg(url, ref, title) {
   if (!normalized) return placeholder;
   return placeholder + '<img loading="lazy" decoding="async" src="' + esc(px(normalized, ref)) + '" data-retry="' + esc(px(normalized, "", true)) + '" onerror="imageFailed(this)" alt="">';
 }
-function infiniteScroll(pageEl, fn) {
-  var queued = false;
-  pageEl.addEventListener("scroll", function () {
-    if (queued) return; queued = true;
-    requestAnimationFrame(function () {
-      queued = false;
-      if (pageEl.isConnected && pageEl.scrollTop + pageEl.clientHeight >= pageEl.scrollHeight - 600) fn();
-    });
-  }, {passive:true});
+// Recheck after a page completes and whenever its viewport changes, even without scrolling.
+function infiniteScroll(pageEl, fn, active) {
+  var queued=false, lastWidth=-1,lastHeight=-1;
+  function check(){if(queued)return;queued=true;requestAnimationFrame(function(){queued=false;if(pageEl.isConnected&&pageEl.clientHeight>0&&(!active||active())&&pageEl.scrollTop+pageEl.clientHeight>=pageEl.scrollHeight-100)fn();});}
+  pageEl.addEventListener("scroll",check,{passive:true});
+  if(window.ResizeObserver){var observer=new ResizeObserver(function(){var w=pageEl.clientWidth,h=pageEl.clientHeight;if(w!==lastWidth||h!==lastHeight){lastWidth=w;lastHeight=h;check();}});observer.observe(pageEl);}
+  pageEl.__checkPagination=check;check();return check;
 }
 function pullRefresh(pageEl, fn) {
   var startY = 0, pulling = false;
@@ -628,7 +645,7 @@ function topbarScrollWatch(pageEl) {
 /* ---------- boot / layout recovery ---------- */
 function showStartup(root, message, failed) {
   if(!failed){root.innerHTML=skeletonGrid(12);return;}
-  root.innerHTML = '<div class="startup-status"><div class="startup-version">优幕 1.0.4</div><h2>本地页面初始化</h2><p></p></div>';
+  root.innerHTML = '<div class="startup-status"><div class="startup-version">优幕 1.0.5</div><h2>本地页面初始化</h2><p></p></div>';
   root.querySelector("p").textContent = message;
   if (failed) {
     var b = document.createElement("button"); b.className = "btn btn-primary"; b.textContent = "重新连接";
@@ -652,7 +669,7 @@ function reportLayout(root, pageName) {
       r = root.getBoundingClientRect();
     }
     if (r.width > 1 && r.height > 1 && root.firstChild && nativeBridge()) {
-      call("device.uiReady", {page:pageName, width:Math.round(r.width),height:Math.round(r.height),version:"1.0.4",ready:App.ready}).catch(function(){});
+      call("device.uiReady", {page:pageName, width:Math.round(r.width),height:Math.round(r.height),version:"1.0.5",ready:App.ready}).catch(function(){});
     }
   }); });
 }
@@ -818,9 +835,7 @@ document.addEventListener("wheel",function(e){if(!isDesktop()||e.defaultPrevente
 
 /* Poster actions operate only on displayed images. No extra source/verification requests. */
 function bindTitleCopy(node,title){if(!node||!title)return;node.classList.add("copyable-title");node.tabIndex=0;node.setAttribute("role","button");node.title="点击复制名称";function copy(){call("device.copy",{text:String(title)}).then(function(){toast("已复制名称");}).catch(function(e){toast(e.message);});}node.onclick=copy;node.onkeydown=function(e){if(e.key==="Enter"||e.key===" "){e.preventDefault();copy();}};}
-function ordinaryPoster(d){var rating=String(d.ageRating||d.contentRating||"").trim().toUpperCase();return !d.adult&&!d.isAdult&&!d.nsfw&&["G","PG","PG-13","TV-Y","TV-Y7","TV-G","TV-PG","TV-14","0+","6+","12+","全年龄","适合全家"].includes(rating);}
 function saveDisplayedPoster(anchor,d){
-  if(!ordinaryPoster(d))return Promise.reject(new Error("当前来源未提供适龄分级，暂不支持保存该图片"));
   var img=anchor.matches("img")?anchor:anchor.querySelector("img");if(!img||!img.complete||!img.naturalWidth||getComputedStyle(img).display==="none")return Promise.reject(new Error("图片尚未成功加载"));
   return new Promise(function(resolve,reject){try{var c=document.createElement("canvas"),scale=Math.min(1,Math.sqrt(3500000/(img.naturalWidth*img.naturalHeight)));c.width=Math.max(1,Math.floor(img.naturalWidth*scale));c.height=Math.max(1,Math.floor(img.naturalHeight*scale));c.getContext("2d").drawImage(img,0,0,c.width,c.height);c.toBlob(function(blob){if(!blob||blob.size>8*1024*1024){reject(new Error("图片过大或无法编码"));return;}var reader=new FileReader();reader.onerror=function(){reject(new Error("无法读取图片"));};reader.onload=function(){call("device.savePoster",{name:String(d.title||d.name||"影视封面").slice(0,80),png:String(reader.result).split(",")[1]}).then(resolve,reject);};reader.readAsDataURL(blob);},"image/png");}catch(e){reject(new Error("当前图片不允许导出或无法读取"));}});
 }

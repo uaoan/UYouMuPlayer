@@ -32,6 +32,11 @@ import org.json.JSONObject
 @UnstableApi
 class NativePlayback(private val activity: Activity, private val frame: FrameLayout, private val web: WebView, private val emit: (JSONObject) -> Unit) {
     private val handler = Handler(Looper.getMainLooper())
+    private var opaqueBackground: Int = 0xFF0E1013.toInt()
+    fun setOpaqueBackground(color: Int) {
+        opaqueBackground = color or 0xFF000000.toInt()
+        if (texture == null) web.setBackgroundColor(opaqueBackground)
+    }
     private var texture: TextureView? = null
     private var player: ExoPlayer? = null
     private var generation = 0L
@@ -50,7 +55,8 @@ class NativePlayback(private val activity: Activity, private val frame: FrameLay
         val cm=ColorMatrix().apply{setSaturation(sat.toFloat())}
         val f=(brightness*contrast).toFloat();val offset=(128*(1-contrast)).toFloat()
         cm.postConcat(ColorMatrix(floatArrayOf(f*(1+temp*.12).toFloat(),0f,0f,0f,offset,0f,f,0f,0f,offset,0f,0f,f*(1-temp*.12).toFloat(),0f,offset,0f,0f,0f,1f,0f)))
-        texture?.setLayerPaint(Paint().apply{colorFilter=ColorMatrixColorFilter(cm)})
+        val neutral = brightness==1.0 && contrast==1.0 && sat==1.0 && temp==0.0
+        texture?.setLayerPaint(if(neutral) null else Paint().apply{colorFilter=ColorMatrixColorFilter(cm)})
         val sharp=v.optDouble("sharpen",0.0).coerceIn(0.0,100.0)/100.0
         if(android.os.Build.VERSION.SDK_INT>=33){
             val sr=v.optInt("superRes",0).coerceIn(0,3)
@@ -121,15 +127,24 @@ class NativePlayback(private val activity: Activity, private val frame: FrameLay
         when (p.optString("action")) {
             "open" -> {
                 close(); generation = p.optLong("generation"); lastError = ""
-                val mode = p.optString("decoder", "auto")
+                val mode = p.optString("decoder", "software")
                 val selector = MediaCodecSelector { mime, secure, tunneling ->
                     val all = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
-                    when(mode) { "software" -> all.filter { it.softwareOnly }; "hardware" -> all.filter { it.hardwareAccelerated }; else -> all }
+                    // Decoder preference applies to video only. AAC/Opus and other audio
+                    // codecs are often implemented in software even on hardware-decoding devices.
+                    if (!MimeTypes.isVideo(mime)) all
+                    else when (mode) {
+                        "hardware" -> all.sortedByDescending { it.hardwareAccelerated }
+                        "software" -> all.sortedByDescending { it.softwareOnly }
+                        else -> all
+                    }
                 }
                 val renderer = DefaultRenderersFactory(activity).setMediaCodecSelector(selector).setEnableDecoderFallback(true)
                 val source = DefaultMediaSourceFactory(OkHttpDataSource.Factory(Http.client))
                 val exo = ExoPlayer.Builder(activity, renderer).setMediaSourceFactory(source)
                     .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(15000, 60000, 1000, 2500).build()).build()
+                exo.setAudioAttributes(androidx.media3.common.AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
                 player = exo
                 val t = TextureView(activity); texture = t
                 frame.addView(t, 0, FrameLayout.LayoutParams(1,1)); web.setBackgroundColor(Color.TRANSPARENT)
@@ -170,6 +185,6 @@ class NativePlayback(private val activity: Activity, private val frame: FrameLay
     }
     fun close() {
         handler.removeCallbacks(ticker); releaseAudioEffects(); effectValues=null; val old = player; player = null; old?.release()
-        texture?.let { frame.removeView(it) }; texture = null; web.setBackgroundColor(Color.TRANSPARENT)
+        texture?.let { frame.removeView(it) }; texture = null; web.setBackgroundColor(opaqueBackground)
     }
 }

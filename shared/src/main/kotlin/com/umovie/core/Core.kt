@@ -12,6 +12,7 @@ class Core(dataDir: File, val platformName: String) {
     val runtime = ModuleRuntime(store, modules)
     val proxy = ProxyServer()
     val danmaku = Danmaku(runtime, modules, store)
+    val logvar = LogVarRuntime(store, platformName)
     val downloads: DownloadCenter
     private val lan: LanTransfer
     private val watch: LanTransfer
@@ -25,7 +26,7 @@ class Core(dataDir: File, val platformName: String) {
         watch = LanTransfer(store,downloads,platformName,39453,true,proxy)
     }
     fun stopLan(){lan.close();watch.close()}
-    fun close(){lan.close();watch.close();dlna.close();downloads.close();proxy.close()}
+    fun close(){logvar.close();lan.close();watch.close();dlna.close();downloads.close();proxy.close()}
 
     fun dispatch(method: String, paramsJson: String): String {
         return try {
@@ -259,6 +260,18 @@ class Core(dataDir: File, val platformName: String) {
             "searchHistory.remove" -> { store.removeSearchHistory(p.optString("query")); return true }
             "searchHistory.clear" -> { store.clearSearchHistory(); return true }
 
+            "logvar.settings" -> return logvar.settings()
+            "logvar.configure" -> return logvar.configure(p)
+            "logvar.status" -> return logvar.status()
+            "logvar.download" -> return logvar.download()
+            "logvar.cancel" -> return logvar.cancel()
+            "logvar.start" -> return logvar.ensureStarted(p.optBoolean("force"))
+            "logvar.stop" -> return logvar.stop()
+            "logvar.search" -> return logvar.search(p)
+            "logvar.episodes" -> return logvar.episodes(p)
+            "logvar.comments" -> return logvar.comments(p)
+            "logvar.episodeStats" -> return logvar.episodeStats(p)
+            "logvar.match" -> return logvar.match(p)
             "danmaku.fetch" -> return danmaku.fetch(p)
 
             "proxy.speed" -> return proxy.speed(p.optString("meter"))

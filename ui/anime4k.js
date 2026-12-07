@@ -158,10 +158,24 @@ var Anime4K = (function () {
     backend="cpu";api.backend=backend;inited=true;W=H=0;dirty=true;errors=0;lastCpuAt=0;
     return true;
   }
-  var frameDeadline=0,frameCap=-1,lastDecoded=-1;
+  var frameDeadline=0,frameCap=-1,lastDecoded=-1,qualitySample=null,badWindows=0;
+  // On phones, do not sacrifice actual video frames for an optional enhancement pass.
+  // The stored enhancement preferences stay intact; the user can enable them again.
+  function overloaded(ts){
+    if(typeof isDesktop!=="function"||isDesktop()||video.paused||video.seeking||video.readyState<3||!video.getVideoPlaybackQuality){qualitySample=null;badWindows=0;return false;}
+    if(qualitySample&&ts-qualitySample.ts<2000)return false;
+    var q=video.getVideoPlaybackQuality(),total=q.totalVideoFrames,drop=q.droppedVideoFrames;
+    if(!qualitySample||total<qualitySample.total||drop<qualitySample.drop){qualitySample={ts:ts,total:total,drop:drop};badWindows=0;return false;}
+    var frames=total-qualitySample.total,lost=drop-qualitySample.drop;
+    qualitySample={ts:ts,total:total,drop:drop};
+    badWindows=frames>=20&&lost/frames>.15?badWindows+1:0;
+    if(badWindows<2)return false;
+    api.stop();if(api.onOverload)api.onOverload();return true;
+  }
   function frame(ts) {
     raf = 0;
     if (!running) return;
+    if(overloaded(ts))return;
     var cap=typeof softwareFrameRate==='function'?softwareFrameRate():0;
     if(cap!==frameCap){frameCap=cap;frameDeadline=ts;}
     if(cap){if(!dirty&&ts+.25<frameDeadline){raf=requestAnimationFrame(frame);return;}var step=1000/cap;if(ts-frameDeadline>step*4)frameDeadline=ts;frameDeadline+=Math.max(1,Math.floor((ts-frameDeadline+.25)/step)+1)*step;}
@@ -197,7 +211,7 @@ var Anime4K = (function () {
         lastTime=video.currentTime;lastDecoded=decoded; dirty=false; errors=0; if(api.onFrame) api.onFrame();
       } catch(e) { if(++errors>=3){
         api.stop();
-        if(backend==="webgl"&&useCpu()){if(api.onFallback)api.onFallback();return;}
+        if(backend==="webgl"&&preference!=="gpu"&&useCpu()){if(api.onFallback)api.onFallback();return;}
         if(api.onError)api.onError(e);return;
       } }
     }
@@ -214,12 +228,12 @@ var Anime4K = (function () {
       if(preference==="cpu")return useCpu();
       gl = canvas.getContext("webgl", { premultipliedAlpha: false, antialias: false, powerPreference: "high-performance" }) ||
         canvas.getContext("experimental-webgl");
-      if (!gl) return useCpu();
+      if (!gl) return preference!=="gpu"&&useCpu();
       progs.copy = compile(VS, COPY_FS);
       progs.push = compile(VS, PUSH_FS);
       progs.refine = compile(VS, REFINE_FS);
       progs.denoise = compile(VS, DENOISE_FS);
-      if (!progs.push || !progs.refine || !progs.denoise) return useCpu();
+      if (!progs.push || !progs.refine || !progs.denoise) return preference!=="gpu"&&useCpu();
       quad = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, quad);
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
@@ -243,7 +257,7 @@ var Anime4K = (function () {
       var maxH=cap==="2160"?2160:cap==="1440"?1440:(precision==="quality"?1440:1080),maxW=maxH*16/9;
       var factor=precision==="smooth"?.8:precision==="quality"?2:1.25;
       var isFast=window.FastEnhance&&FastEnhance.available();
-      var cpuMax=precision==="smooth"?480:precision==="quality"?1080:720;if(!isFast)cpuMax=360;
+      var cpuMax=precision==="smooth"?480:precision==="quality"?1080:720;if(typeof isDesktop==="function"&&!isDesktop())cpuMax=Math.min(cpuMax,480);if(!isFast)cpuMax=360;
       var cpuFactor=anime?[1,1.25,1.5,2][level]:1;
       var cpuScale=Math.min(Math.max(1,dpr)*cpuFactor,cpuMax*16/9/Math.max(1,w),cpuMax/Math.max(1,h));
       var scale=backend==="cpu"?cpuScale:Math.min(Math.max(1,dpr)*factor*(anime?1+level*.18:1),2.5,maxW/Math.max(1,w),maxH/Math.max(1,h));
@@ -253,7 +267,7 @@ var Anime4K = (function () {
     },
     start: function () {
       if (!inited || running) return;
-      running = true; dirty=true; errors=0; lastTime=-1;lastDecoded=-1;frameDeadline=0;frameCap=-1;
+      running = true; dirty=true; errors=0; lastTime=-1;lastDecoded=-1;frameDeadline=0;frameCap=-1;qualitySample=null;badWindows=0;
       raf = requestAnimationFrame(frame);
     },
     stop: function () {
