@@ -1,0 +1,7 @@
+iosApp/Info.plist: OK
+macOSApp/Info.plist: OK
+iosApp/YouMu.xcodeproj/project.pbxproj: OK
+macOSApp/YouMu.xcodeproj/project.pbxproj: OK
+PASS Swift syntax (iOS + Apple shared)
+PASS Swift syntax (macOS + Apple shared)
+PASS Foundation-only macOS process bridge typecheck on Linux

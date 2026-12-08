@@ -17,7 +17,7 @@ class Core(dataDir: File, val platformName: String) {
     private val lan: LanTransfer
     private val watch: LanTransfer
     private val migrationLanLock=Any()
-    private val dlna= DlnaController(proxy)
+    private val dlna= DlnaController(proxy,platformName=="macos")
 
     init {
         proxy.start()
@@ -25,7 +25,11 @@ class Core(dataDir: File, val platformName: String) {
         lan = LanTransfer(store,downloads,platformName,moduleStore=modules)
         watch = LanTransfer(store,downloads,platformName,39453,true,proxy)
     }
+    fun manualAppleCast(location:String):JSONArray { require(platformName=="macos");return dlna.manualApple(location) }
+    fun discoverAppleCast(candidates:JSONArray):JSONArray { require(platformName=="macos");return dlna.discoverApple(candidates) }
     fun stopLan(){lan.close();watch.close()}
+    fun stopLanUi(){lan.detach(true);watch.close()}
+    fun hasBackgroundWork()=downloads.hasActive()||lan.cacheActive()
     fun close(){logvar.close();lan.close();watch.close();dlna.close();downloads.close();proxy.close()}
 
     fun dispatch(method: String, paramsJson: String): String {
@@ -45,6 +49,7 @@ class Core(dataDir: File, val platformName: String) {
             "app.info" -> {
                 val o = JSONObject()
                 o.put("platform", platformName)
+                o.put("nativeWindowDecorations",false)
                 o.put("version", AppTransfer.VERSION)
                 o.put("name", "优幕")
                 o.put("proxyBase", proxy.base)
@@ -70,6 +75,7 @@ class Core(dataDir: File, val platformName: String) {
             "lan.action" -> return lan.action(p)
             "lan.cancel" -> {lan.cancel();return true}
             "lan.stop" -> {lan.close();return true}
+            "lan.detach" -> {lan.detach(true);return true}
             "data.export" -> return store.exportViewingData()
             "data.backup" -> return store.backupViewingData()
             "data.backups" -> return store.listViewingBackups()
@@ -109,6 +115,9 @@ class Core(dataDir: File, val platformName: String) {
             "cast.status" -> return dlna.status()
             "cast.command" -> return dlna.command(p)
             "downloads.list" -> return downloads.list()
+            "downloads.merge" -> return downloads.merge(p)
+            "home.snapshot.get" -> return store.obj("home-snapshot.json")
+            "home.snapshot.save" -> { val data=p.getJSONObject("snapshot");require(data.toString().toByteArray(Charsets.UTF_8).size<=2*1024*1024);store.saveObj("home-snapshot.json",data);return true }
             "downloads.path" -> return downloads.path()
             "downloads.migration.status" -> return downloads.migrationStatus()
             "downloads.migration.start" -> return synchronized(migrationLanLock){

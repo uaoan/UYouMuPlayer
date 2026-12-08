@@ -214,6 +214,7 @@ class ProxyServer {
         builder.header("User-Agent", Http.DEFAULT_UA)
         if (!referer.isNullOrEmpty()) builder.header("Referer", referer)
         extraHeaders?.let { hs -> for (k in hs.keys()) builder.header(k, hs.optString(k)) }
+        if(params.containsKey("captchaNonce")) builder.header("Cache-Control", "no-cache, no-store")
         clientHeaders["range"]?.let { builder.header("Range", it) }
         clientHeaders["if-range"]?.let { builder.header("If-Range",it) }
         if(clientHeaders["accept-encoding"]=="identity")builder.header("Accept-Encoding","identity")
@@ -256,7 +257,8 @@ class ProxyServer {
                 if (len >= 0) head.append("Content-Length: $len\r\n")
                 resp.header("Content-Range")?.let { head.append("Content-Range: $it\r\n") }
                 for(name in listOf("ETag","Last-Modified"))resp.header(name)?.let{head.append("$name: $it\r\n")}
-                if (params["img"] == "1" && resp.isSuccessful && contentType.startsWith("image/")) head.append("Cache-Control: private, max-age=86400\r\n")
+                if (params.containsKey("captchaNonce")) head.append("Cache-Control: no-store\r\n")
+                else if (params["img"] == "1" && resp.isSuccessful && contentType.startsWith("image/")) head.append("Cache-Control: private, max-age=86400\r\n")
                 head.append("Accept-Ranges: bytes\r\n")
                 head.append("Access-Control-Allow-Origin: *\r\n")
                 head.append("Access-Control-Expose-Headers: Content-Range, Content-Length, Accept-Ranges\r\n")

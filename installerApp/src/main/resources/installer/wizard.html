@@ -1,0 +1,479 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>优幕 安装向导</title>
+<style>
+:root{
+  --bg:#070b12; --bg2:#0b1220; --card:#101a2a; --card2:#141f31;
+  --line:rgba(255,255,255,.07); --line2:rgba(255,255,255,.12);
+  --text:#e9eff9; --sub:#8a9bb4; --dim:#5d6e86;
+  --accent:#6b87ff; --accent2:#9ad4ff; --ok:#3fd68a; --warn:#f0b661; --bad:#ff6b7d;
+  --radius:14px;
+}
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{height:100%;overflow:hidden}
+body{
+  background:var(--bg); color:var(--text); user-select:none;
+  font-family:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
+  font-size:14px; -webkit-font-smoothing:antialiased;
+}
+button{font-family:inherit;cursor:pointer;border:none;background:none;color:inherit}
+input{font-family:inherit}
+.app{height:100%;display:flex;flex-direction:column;background:
+  radial-gradient(900px 500px at 88% -10%,rgba(107,135,255,.14),transparent 60%),
+  radial-gradient(700px 420px at -10% 110%,rgba(154,212,255,.10),transparent 60%),
+  var(--bg);
+}
+/* ---------------- title bar ---------------- */
+.titlebar{
+  height:44px;flex:none;display:flex;align-items:center;justify-content:space-between;
+  padding:0 10px 0 18px;border-bottom:1px solid var(--line);
+  background:linear-gradient(180deg,rgba(255,255,255,.04),rgba(255,255,255,0));
+}
+.tb-brand{display:flex;align-items:center;gap:9px;font-size:12.5px;letter-spacing:.06em;color:var(--sub)}
+.tb-mark{width:16px;height:16px;border-radius:5px;background:linear-gradient(135deg,#9ad4ff,#6b87ff);box-shadow:0 0 12px rgba(107,135,255,.55)}
+.tb-actions{display:flex;gap:4px}
+.tb-btn{width:36px;height:28px;border-radius:8px;color:var(--sub);font-size:13px;display:grid;place-items:center;transition:.16s}
+.tb-btn:hover{background:rgba(255,255,255,.09);color:#fff}
+.tb-close:hover{background:#e5484d;color:#fff}
+/* ---------------- body ---------------- */
+.main{flex:1;display:grid;grid-template-columns:292px 1fr;min-height:0}
+.brand{position:relative;overflow:hidden;padding:34px 26px 22px;display:flex;flex-direction:column;
+  background:linear-gradient(165deg,#101c34 0%,#0a1220 52%,#070b12 100%);border-right:1px solid var(--line)}
+.brand .glow{position:absolute;width:320px;height:320px;left:-90px;top:-110px;border-radius:50%;
+  background:radial-gradient(circle,rgba(107,135,255,.30),transparent 65%);filter:blur(6px)}
+.brand .glow2{position:absolute;width:260px;height:260px;right:-110px;bottom:-90px;border-radius:50%;
+  background:radial-gradient(circle,rgba(154,212,255,.16),transparent 65%)}
+.brand-logo{position:relative;width:66px;height:66px;border-radius:18px;display:grid;place-items:center;
+  background:linear-gradient(150deg,rgba(154,212,255,.16),rgba(107,135,255,.10));
+  border:1px solid rgba(154,212,255,.28);box-shadow:0 10px 28px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.14)}
+.brand-logo svg{width:44px;height:44px}
+.brand-name{position:relative;margin-top:20px;font-size:30px;font-weight:700;letter-spacing:.05em}
+.brand-sub{position:relative;margin-top:5px;font-size:11.5px;letter-spacing:.16em;color:var(--dim);text-transform:uppercase}
+.brand-ver{position:relative;margin-top:16px;display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:999px;
+  font-size:11.5px;color:#b9cdf5;background:rgba(107,135,255,.12);border:1px solid rgba(107,135,255,.26);width:fit-content}
+.brand-ver b{color:#fff;font-weight:600}
+.brand-divider{position:relative;height:1px;margin:26px 0 20px;background:linear-gradient(90deg,rgba(255,255,255,.16),transparent)}
+.brand-points{position:relative;list-style:none;display:flex;flex-direction:column;gap:13px;font-size:12.5px;color:#9fb0c8;line-height:1.5}
+.brand-points li{display:flex;gap:10px;align-items:flex-start}
+.brand-points i{flex:none;width:6px;height:6px;margin-top:7px;border-radius:50%;background:linear-gradient(135deg,#9ad4ff,#6b87ff);box-shadow:0 0 8px rgba(107,135,255,.6)}
+.brand-foot{position:relative;margin-top:auto;display:flex;align-items:center;gap:7px;font-size:11px;color:var(--dim)}
+.brand-foot .dot{width:6px;height:6px;border-radius:50%;background:var(--ok);box-shadow:0 0 8px rgba(63,214,138,.7)}
+/* ---------------- stage ---------------- */
+.stage{display:flex;flex-direction:column;padding:22px 34px 18px;min-width:0}
+.steps{display:flex;gap:18px;font-size:11.5px;color:var(--dim);letter-spacing:.02em}
+.steps .step{display:flex;align-items:center;gap:7px;transition:.2s}
+.steps .step b{width:17px;height:17px;border-radius:50%;display:grid;place-items:center;font-size:10.5px;font-weight:600;
+  border:1px solid rgba(255,255,255,.14);color:var(--dim);background:rgba(255,255,255,.03)}
+.steps .step.active{color:#dfe8f7}
+.steps .step.active b{color:#fff;background:linear-gradient(135deg,#7d97ff,#5a72e0);border-color:transparent;box-shadow:0 0 12px rgba(107,135,255,.5)}
+.steps .step.done{color:#8fa2bd}
+.steps .step.done b{color:var(--ok);border-color:rgba(63,214,138,.4);background:rgba(63,214,138,.10)}
+.stage-head{flex:none;margin-top:16px}
+.stage-head h1{font-size:23px;font-weight:650;letter-spacing:.01em}
+.stage-head p{margin-top:7px;font-size:12.5px;color:var(--sub);line-height:1.5}
+.panels{flex:1;min-height:0;margin-top:18px;position:relative}
+.panel{height:100%;display:flex;flex-direction:column;animation:panelIn .3s cubic-bezier(.22,.9,.24,1) both}
+.panel[hidden]{display:none!important}
+@keyframes panelIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+/* ---------------- location panel ---------------- */
+.field-label{font-size:11.5px;color:var(--dim);letter-spacing:.1em;margin-bottom:8px}
+.path-row{display:flex;gap:10px;align-items:stretch}
+.path-box{flex:1;min-width:0;display:flex;align-items:center;gap:10px;padding:0 14px;height:46px;
+  background:var(--card);border:1px solid var(--line2);border-radius:12px;box-shadow:inset 0 1px 0 rgba(255,255,255,.04)}
+.path-box svg{width:17px;height:17px;flex:none;opacity:.75}
+.path-box span{flex:1;min-width:0;font-size:12.5px;color:#dbe6f6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  font-family:"Cascadia Mono","Consolas",monospace}
+.btn{height:40px;padding:0 20px;border-radius:11px;font-size:13px;font-weight:600;transition:.18s;display:inline-flex;align-items:center;justify-content:center;gap:7px}
+.btn.primary{background:linear-gradient(135deg,#7c97ff,#5a72e0);color:#fff;box-shadow:0 8px 22px rgba(90,114,224,.35),inset 0 1px 0 rgba(255,255,255,.18)}
+.btn.primary:hover{filter:brightness(1.08);transform:translateY(-1px)}
+.btn.primary:active{transform:none;filter:brightness(.96)}
+.btn.ghost{background:rgba(255,255,255,.045);border:1px solid var(--line2);color:#c3d0e4}
+.btn.ghost:hover{background:rgba(255,255,255,.09);color:#fff}
+.btn.sm{height:46px;padding:0 16px;font-size:12.5px}
+.btn:disabled{opacity:.45;cursor:default;transform:none!important}
+.detect{margin-top:16px;border-radius:12px;border:1px solid rgba(63,214,138,.25);background:rgba(63,214,138,.06);padding:12px 14px}
+.detect[hidden]{display:none!important}
+.detect-head{display:flex;align-items:center;gap:9px;font-size:12px;color:#a9e9c8}
+.detect-head .pill{padding:3px 9px;border-radius:999px;font-size:10.5px;letter-spacing:.04em;color:#0a1a12;
+  background:linear-gradient(135deg,#66e6a8,#3fd68a);font-weight:700}
+.detect-head span:last-child{color:#83a99a;font-size:11.5px;margin-left:auto}
+.detect-list{margin-top:10px;display:flex;flex-direction:column;gap:7px}
+.detect-row{display:flex;align-items:center;gap:10px;padding:7px 10px;border-radius:9px;background:rgba(0,0,0,.22);cursor:pointer;transition:.15s}
+.detect-row:hover{background:rgba(107,135,255,.14)}
+.detect-row .v{flex:none;font-size:10.5px;padding:2px 7px;border-radius:6px;background:rgba(107,135,255,.16);color:#b6c7ff}
+.detect-row .p{flex:1;min-width:0;font-size:11.5px;color:#b8c8dd;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  font-family:"Cascadia Mono","Consolas",monospace}
+.detect-row .tag{flex:none;font-size:10.5px;color:var(--dim)}
+.meta-row{margin-top:14px;display:flex;align-items:center;gap:18px;font-size:11.5px;color:var(--dim)}
+.meta-row b{color:#cfdaeb;font-weight:600}
+.options{margin-top:auto;padding-top:18px;display:flex;gap:26px}
+.check{display:flex;align-items:center;gap:9px;font-size:12.5px;color:#a9b8cd;cursor:pointer}
+.check input{display:none}
+.check .box{width:17px;height:17px;border-radius:5px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.04);
+  display:grid;place-items:center;transition:.15s}
+.check .box::after{content:"";width:9px;height:5px;border-left:2px solid #fff;border-bottom:2px solid #fff;transform:rotate(-45deg) translateY(-1px);opacity:0;transition:.15s}
+.check input:checked + .box{background:linear-gradient(135deg,#7c97ff,#5a72e0);border-color:transparent}
+.check input:checked + .box::after{opacity:1}
+.banner{margin-top:12px;padding:9px 12px;border-radius:10px;font-size:12px;color:#ffd2d6;
+  background:rgba(255,107,125,.10);border:1px solid rgba(255,107,125,.28)}
+.banner[hidden]{display:none!important}
+/* ---------------- progress panel ---------------- */
+.progress-panel{display:flex;flex-direction:column;justify-content:center;height:100%}
+.pct-row{display:flex;align-items:flex-end;gap:10px}
+.pct{font-size:52px;font-weight:250;line-height:1;letter-spacing:-.02em;
+  background:linear-gradient(135deg,#ffffff,#9ad4ff);-webkit-background-clip:text;background-clip:text;color:transparent}
+.pct small{font-size:16px;color:var(--dim);margin-left:2px}
+.pct-note{margin-left:auto;font-size:11.5px;color:var(--dim);padding-bottom:6px}
+.bar{margin-top:18px;height:12px;border-radius:999px;background:rgba(255,255,255,.06);overflow:hidden;position:relative;
+  border:1px solid rgba(255,255,255,.06)}
+.bar i{display:block;height:100%;width:0;border-radius:999px;
+  background:linear-gradient(90deg,#4d69d8,#6b87ff 45%,#9ad4ff);box-shadow:0 0 18px rgba(107,135,255,.55);transition:width .25s ease-out}
+.bar .streak{position:absolute;inset:0;background:linear-gradient(90deg,transparent,rgba(255,255,255,.35),transparent);
+  transform:translateX(-100%);animation:streak 2.1s linear infinite;mix-blend-mode:screen}
+@keyframes streak{to{transform:translateX(100%)}}
+.phase{margin-top:20px;font-size:15px;color:#dfe8f7;font-weight:600}
+.detail{margin-top:8px;font-size:11.5px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  font-family:"Cascadia Mono","Consolas",monospace}
+.notes{position:absolute;left:0;right:0;bottom:0;display:flex;gap:10px;align-items:center;font-size:11px;color:var(--dim)}
+.notes .spin{width:11px;height:11px;border-radius:50%;border:2px solid rgba(107,135,255,.35);border-top-color:#9ad4ff;animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+/* ---------------- done panel ---------------- */
+.done-panel{display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;text-align:center}
+.check-ring{width:84px;height:84px;border-radius:50%;display:grid;place-items:center;
+  background:radial-gradient(circle,rgba(63,214,138,.28),rgba(63,214,138,.06));
+  border:1px solid rgba(63,214,138,.6);box-shadow:0 0 46px rgba(63,214,138,.35),inset 0 0 22px rgba(63,214,138,.14)}
+.check-ring svg{width:38px;height:38px}
+.done-panel h2{margin-top:18px;font-size:22px;font-weight:650}
+.done-panel p{margin-top:8px;font-size:12.5px;color:var(--sub)}
+.path-chip{margin-top:14px;max-width:100%;padding:8px 14px;border-radius:10px;background:var(--card);border:1px solid var(--line2);
+  font-size:12px;color:#c6d5e8;font-family:"Cascadia Mono","Consolas",monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.done-panel .check{margin-top:20px}
+/* ---------------- footer ---------------- */
+.actions{flex:none;height:62px;margin-top:14px;display:flex;align-items:center;justify-content:flex-end;
+  border-top:1px solid var(--line);padding-top:16px}
+.foot{display:flex;gap:10px;align-items:center;width:100%;justify-content:flex-end}
+.foot[hidden]{display:none!important}
+.foot .spacer{flex:1;font-size:11.5px;color:var(--dim);text-align:left}
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="titlebar" id="titlebar">
+    <div class="tb-brand"><span class="tb-mark"></span>优幕 安装向导</div>
+    <div class="tb-actions">
+      <button class="tb-btn" id="btnMin" title="最小化">—</button>
+      <button class="tb-btn tb-close" id="btnClose" title="关闭">✕</button>
+    </div>
+  </div>
+
+  <div class="main">
+    <aside class="brand">
+      <div class="glow"></div><div class="glow2"></div>
+      <div class="brand-logo">
+        <svg viewBox="0 0 108 108" aria-hidden="true">
+          <defs>
+            <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+              <stop stop-color="#9ad4ff"/><stop offset="1" stop-color="#6b87ff"/>
+            </linearGradient>
+          </defs>
+          <path d="M28 30h52a7 7 0 0 1 7 7v34a7 7 0 0 1-7 7H28a7 7 0 0 1-7-7V37a7 7 0 0 1 7-7Z" fill="none" stroke="url(#accent)" stroke-width="5"/>
+          <path d="M29 41h5v10h-5zm0 16h5v10h-5zm45-16h5v10h-5zm0 16h5v10h-5z" fill="#789eea"/>
+          <path d="M45 40a3 3 0 0 1 4-2.5l20 13.8a3.3 3.3 0 0 1 0 5.4L49 70.5a3 3 0 0 1-4-2.5Z" fill="#f4f8ff"/>
+        </svg>
+      </div>
+      <div class="brand-name">优幕</div>
+      <div class="brand-sub">UYouMuPlayer</div>
+      <div class="brand-ver">版本 <b id="verText">1.0.6</b> · Windows 64 位</div>
+      <div class="brand-divider"></div>
+      <ul class="brand-points">
+        <li><i></i>离线安装 · 运行组件全部内置</li>
+        <li><i></i>自动识别已装版本 · 原地覆盖升级</li>
+        <li><i></i>自动创建桌面与开始菜单快捷方式</li>
+      </ul>
+      <div class="brand-foot"><span class="dot"></span>无需管理员权限 · 单文件向导</div>
+    </aside>
+
+    <section class="stage">
+      <header class="stage-head">
+        <div class="steps" id="steps">
+          <span class="step active" data-step="1"><b>1</b>安装位置</span>
+          <span class="step" data-step="2"><b>2</b>正在安装</span>
+          <span class="step" data-step="3"><b>3</b>安装完成</span>
+        </div>
+        <h1 id="headTitle">选择安装位置</h1>
+        <p id="headSub">向导已自动扫描本机的优幕安装记录，可直接覆盖安装。</p>
+      </header>
+
+      <div class="panels">
+        <div class="panel" id="panel-location">
+          <div class="field-label">安装目录</div>
+          <div class="path-row">
+            <div class="path-box">
+              <svg viewBox="0 0 24 24" fill="none" stroke="#9ad4ff" stroke-width="1.8" stroke-linecap="round">
+                <path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h4l2 2.5h7A2.5 2.5 0 0 1 21 10v8A2.5 2.5 0 0 1 18.5 20.5h-13A2.5 2.5 0 0 1 3 18z"/>
+              </svg>
+              <span id="pathText">%LOCALAPPDATA%\优幕</span>
+            </div>
+            <button class="btn ghost sm" id="btnPick">更改…</button>
+          </div>
+
+          <div class="detect" id="detectBox" hidden>
+            <div class="detect-head">
+              <span class="pill">已检测到已安装版本</span>
+              <span>默认覆盖写入该目录</span>
+            </div>
+            <div class="detect-list" id="detectList"></div>
+          </div>
+
+          <div class="banner" id="errBox" hidden></div>
+
+          <div class="meta-row">
+            <span>可用空间 <b id="freeText">—</b> GB</span>
+            <span>需要约 <b>120</b> MB</span>
+            <span id="modeText">全新安装</span>
+          </div>
+
+          <div class="options">
+            <label class="check"><input type="checkbox" id="optDesktop" checked><span class="box"></span>创建桌面快捷方式</label>
+            <label class="check"><input type="checkbox" id="optMenu" checked><span class="box"></span>创建开始菜单快捷方式</label>
+          </div>
+        </div>
+
+        <div class="panel" id="panel-progress" hidden>
+          <div class="progress-panel">
+            <div class="pct-row">
+              <div class="pct"><span id="pctNum">0</span><small>%</small></div>
+              <div class="pct-note">整体进度</div>
+            </div>
+            <div class="bar"><i id="barFill"></i><span class="streak"></span></div>
+            <div class="phase" id="phaseText">准备安装</div>
+            <div class="detail" id="detailText">正在校验安装环境…</div>
+            <div class="notes"><span class="spin"></span>安装过程中请勿关闭窗口，完成后可立即启动优幕</div>
+          </div>
+        </div>
+
+        <div class="panel" id="panel-done" hidden>
+          <div class="done-panel">
+            <div class="check-ring">
+              <svg viewBox="0 0 24 24" fill="none" stroke="#3fd68a" stroke-width="2.4" stroke-linecap="round">
+                <path d="M5 12.5l4.6 4.6L19 7.5"/>
+              </svg>
+            </div>
+            <h2>安装完成</h2>
+            <p>优幕 <b id="doneVer">1.0.6</b> 已安装到</p>
+            <div class="path-chip" id="donePath">—</div>
+            <label class="check"><input type="checkbox" id="optRun" checked><span class="box"></span>立即启动优幕</label>
+          </div>
+        </div>
+      </div>
+
+      <footer class="actions">
+        <div class="foot" id="foot1">
+          <span class="spacer"></span>
+          <button class="btn ghost" id="btnCancel">取消</button>
+          <button class="btn primary" id="btnStart">开始安装</button>
+        </div>
+        <div class="foot" id="foot2" hidden>
+          <span class="spacer"></span>
+          <button class="btn ghost" disabled>安装中</button>
+        </div>
+        <div class="foot" id="foot3" hidden>
+          <span class="spacer"></span>
+          <button class="btn ghost" id="btnOpen">打开安装目录</button>
+          <button class="btn primary" id="btnFinish">完成</button>
+        </div>
+      </footer>
+    </section>
+  </div>
+</div>
+
+<script>
+(function () {
+  var call = function (action, payload) {
+    try { return window.__ym ? window.__ym(action, payload || '') : ''; } catch (e) { return ''; }
+  };
+
+  var state = { path: '', step: 1, detected: [], fallback: '', installed: false, finished: false };
+  var el = function (id) { return document.getElementById(id); };
+
+  function setPath(p) {
+    state.path = p || '';
+    el('pathText').textContent = state.path || '（未选择）';
+    var same = state.detected.some(function (d) { return d.path.toLowerCase() === state.path.toLowerCase(); })
+      || (state.installed && state.detected.length === 0);
+    el('modeText').textContent = same || state.installed ? '覆盖安装（保留原有配置）' : '全新安装';
+    highlight();
+  }
+
+  function highlight() {
+    var rows = el('detectList').children;
+    for (var i = 0; i < rows.length; i++) {
+      var on = rows[i].getAttribute('data-path').toLowerCase() === state.path.toLowerCase();
+      rows[i].style.outline = on ? '1px solid rgba(107,135,255,.55)' : 'none';
+    }
+  }
+
+  function goStep(n) {
+    state.step = n;
+    ['panel-location', 'panel-progress', 'panel-done'].forEach(function (id, i) {
+      var panel = el(id);
+      var on = i + 1 === n;
+      if (on) { panel.hidden = false; panel.style.animation = 'none'; void panel.offsetWidth; panel.style.animation = ''; }
+      else { panel.hidden = true; }
+    });
+    el('foot1').hidden = n !== 1;
+    el('foot2').hidden = n !== 2;
+    el('foot3').hidden = n !== 3;
+    var steps = el('steps').children;
+    for (var i = 0; i < steps.length; i++) {
+      var k = i + 1;
+      steps[i].className = 'step' + (k === n ? ' active' : (k < n ? ' done' : ''));
+    }
+    if (n === 1) {
+      el('headTitle').textContent = '选择安装位置';
+      el('headSub').textContent = '向导已自动扫描本机的优幕安装记录，可直接覆盖安装。';
+    } else if (n === 2) {
+      el('headTitle').textContent = '正在安装';
+      el('headSub').textContent = '正在把内置的完整运行环境写入目标目录。';
+    } else {
+      el('headTitle').textContent = '安装完成';
+      el('headSub').textContent = '优幕已就绪，可以立即开始使用。';
+    }
+  }
+
+  window.__onInfo = function (raw) {
+    var info;
+    try { info = JSON.parse(raw); } catch (e) { return; }
+    el('verText').textContent = info.version || '1.0.6';
+    el('doneVer').textContent = info.version || '1.0.6';
+    state.detected = info.detected || [];
+    state.fallback = info.fallbackPath || '';
+    el('freeText').textContent = (info.freeGb || 0).toFixed(1);
+
+    var box = el('detectBox');
+    var list = el('detectList');
+    list.innerHTML = '';
+    if (state.detected.length) {
+      box.hidden = false;
+      state.detected.forEach(function (d, index) {
+        var row = document.createElement('div');
+        row.className = 'detect-row';
+        row.setAttribute('data-path', d.path);
+        var v = document.createElement('span'); v.className = 'v'; v.textContent = 'v' + (d.version || '未知');
+        var p = document.createElement('span'); p.className = 'p'; p.textContent = d.path;
+        var tag = document.createElement('span'); tag.className = 'tag'; tag.textContent = index === 0 ? '默认升级目标' : '点击选用';
+        row.appendChild(v); row.appendChild(p); row.appendChild(tag);
+        row.addEventListener('click', function () { setPath(d.path); });
+        list.appendChild(row);
+      });
+    } else {
+      box.hidden = true;
+    }
+    setPath(info.defaultPath || state.fallback);
+  };
+
+  window.__onProgress = function (raw) {
+    var p;
+    try { p = JSON.parse(raw); } catch (e) { return; }
+    if (state.step < 2) goStep(2);
+    var pct = Math.max(0, Math.min(100, p.percent || 0));
+    el('pctNum').textContent = pct;
+    el('barFill').style.width = pct + '%';
+    el('phaseText').textContent = p.phase || '正在安装';
+    el('detailText').textContent = p.detail || '';
+  };
+
+  window.__onDone = function (raw) {
+    var d;
+    try { d = JSON.parse(raw); } catch (e) { d = {}; }
+    state.installed = true;
+    state.path = d.path || state.path;
+    el('donePath').textContent = state.path;
+    el('doneVer').textContent = d.version || el('doneVer').textContent;
+    el('barFill').style.width = '100%';
+    el('pctNum').textContent = '100';
+    goStep(3);
+  };
+
+  window.__onError = function (raw) {
+    var e;
+    try { e = JSON.parse(raw); } catch (err) { e = {}; }
+    var msg = (e && e.message) ? e.message : '安装失败，请重试';
+    goStep(1);
+    var box = el('errBox');
+    box.textContent = msg;
+    box.hidden = false;
+  };
+
+  // ---------- interactions ----------
+  // 用户选择父目录时自动补上软件名，例如 C:\APP -> C:\APP\优幕
+  function withAppName(p) {
+    if (!p) return p;
+    var sep = p.indexOf('\\') >= 0 ? '\\' : '/';
+    var parts = p.split(/[\\\/]+/).filter(function (x) { return x.length > 0; });
+    var leaf = parts.length ? parts[parts.length - 1] : '';
+    if (leaf.toLowerCase() === '优幕') return p;
+    return p.replace(/[\\\/]+$/, '') + sep + '优幕';
+  }
+
+  el('btnPick').addEventListener('click', function () {
+    var p = call('pick', state.path);
+    if (p) { el('errBox').hidden = true; setPath(withAppName(p)); }
+  });
+
+  el('btnStart').addEventListener('click', function () {
+    if (!state.path) { el('errBox').hidden = false; el('errBox').textContent = '请先选择安装目录'; return; }
+    el('errBox').hidden = true;
+    el('barFill').style.width = '0%';
+    el('pctNum').textContent = '0';
+    el('phaseText').textContent = '准备安装';
+    el('detailText').textContent = '正在校验安装环境…';
+    goStep(2);
+    call('install', JSON.stringify({
+      dir: state.path,
+      desktop: el('optDesktop').checked,
+      menu: el('optMenu').checked
+    }));
+  });
+
+  el('btnCancel').addEventListener('click', function () { call('close'); });
+  el('btnMin').addEventListener('click', function () { call('min'); });
+  el('btnClose').addEventListener('click', function () { call('close'); });
+  el('btnOpen').addEventListener('click', function () { call('openFolder', state.path); });
+  el('btnFinish').addEventListener('click', function () {
+    if (state.finished) return;
+    state.finished = true;
+    if (el('optRun').checked && state.path) call('launch', state.path);
+    setTimeout(function () { call('close'); }, 120);
+  });
+
+  // ---------- window drag ----------
+  var drag = null;
+  var bar = el('titlebar');
+  bar.addEventListener('mousedown', function (e) {
+    if (e.target.closest && e.target.closest('.tb-actions')) return;
+    if (e.button !== 0) return;
+    drag = { x: e.screenX, y: e.screenY };
+    e.preventDefault();
+  });
+  window.addEventListener('mousemove', function (e) {
+    if (!drag) return;
+    var dx = e.screenX - drag.x, dy = e.screenY - drag.y;
+    if (dx === 0 && dy === 0) return;
+    drag = { x: e.screenX, y: e.screenY };
+    call('drag', dx + ',' + dy);
+  });
+  window.addEventListener('mouseup', function () { drag = null; });
+  window.addEventListener('blur', function () { drag = null; });
+
+  document.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+  document.addEventListener('dragstart', function (e) { e.preventDefault(); });
+
+  // 通知原生端：界面已就绪，开始扫描本机已安装版本
+  call('ready');
+})();
+</script>
+</body>
+</html>

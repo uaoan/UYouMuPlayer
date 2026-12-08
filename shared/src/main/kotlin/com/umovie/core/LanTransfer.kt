@@ -9,7 +9,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
-/** User-initiated, short-lived LAN transfer. The listener is only active while the transfer UI is open.
+/** User-initiated, short-lived LAN transfer. Discovery is active only while the transfer UI is open; confirmed cache jobs may outlive it.
  * UDP is discovery only; native TCP carries encrypted frames (not a general HTTP/JS bridge).
  * No automatic acceptance; both users verify the same code before any media or viewing records leave the device. */
 internal class LanTransfer(private val store:Store,private val downloads:DownloadCenter,platform:String,private val discoveryPort:Int=DISCOVERY_PORT,private val watchOnly:Boolean=false,private val watchProxy:ProxyServer?=null,private val moduleStore:ModuleStore?=null):AutoCloseable {
@@ -99,7 +99,14 @@ internal class LanTransfer(private val store:Store,private val downloads:Downloa
         }}
         return status()
     }
-    @Synchronized override fun close(){cancel();runCatching{server?.close()};runCatching{udp?.close()};server=null;udp=null;peers.clear()}
+    @Synchronized fun detach(keepCache:Boolean){
+        val j=job
+        if(!keepCache || (j!=null && (j.state.optString("kind")!="cache" || !j.decision.isDone || j.decision.getNow(false)!=true))) cancel()
+        // Closing the listening sockets does not close a connected TCP job.
+        runCatching{server?.close()};runCatching{udp?.close()};server=null;udp=null;peers.clear()
+    }
+    @Synchronized fun cacheActive():Boolean=job?.let{!it.finished&&!it.cancelled&&it.state.optString("kind")=="cache"}==true
+    @Synchronized override fun close(){detach(false)}
     private fun run(j:Job,fn:()->Unit){try{j.socket.use{it.soTimeout=120000;it.tcpNoDelay=true;fn()}}catch(e:Throwable){j.set("phase" to if(j.cancelled)"cancelled" else "error","message" to if(j.cancelled)"已停止；未确认迁移的原始文件不会删除" else (e.message?:"连接失败").take(400))}finally{j.finished=true;j.closeWatchRelay();synchronized(this){if(job===j&&j.deleted)job=null}}}
     private fun channel(j:Job,sender:Boolean)=LanWire.handshake(DataInputStream(BufferedInputStream(j.socket.getInputStream())),DataOutputStream(BufferedOutputStream(j.socket.getOutputStream())),sender)
     private fun approve(j:Job,c:LanWire.Channel){j.set("phase" to "verify","code" to c.code);val accepted=j.decision.get(115,TimeUnit.SECONDS);require(accepted&&!j.cancelled){"未确认配对"};j.set("phase" to "waiting")}

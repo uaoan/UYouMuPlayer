@@ -13,7 +13,7 @@ import javax.xml.parsers.DocumentBuilderFactory
 
 /** UPnP AVTransport/RenderingControl control point. Only discovered LAN renderers are contacted.
  * Media-only relay is scoped to the selected renderer; the app proxy remains loopback-only. */
-class DlnaController(private val proxy:ProxyServer) {
+class DlnaController(private val proxy:ProxyServer, private val directLAN:Boolean=false) {
     private data class Service(val type:String,val url:String)
     private data class Renderer(val id:String,val name:String,val av:Service,val rc:Service?)
     private val devices=LinkedHashMap<String,Renderer>()
@@ -47,7 +47,7 @@ class DlnaController(private val proxy:ProxyServer) {
     }
     private fun describe(location:String,peer:InetAddress):Renderer? {
         val url=localUrl(location,peer)
-        val r=Http.request("GET",url,emptyMap(),null,3500,false,512L*1024)
+        val r=Http.request("GET",url,emptyMap(),null,3500,false,512L*1024,directLAN)
         if(r.status !in 200..299)return null
         val root=xml(r.body)
         // Services must belong to one renderer device, not arbitrary embedded services.
@@ -83,11 +83,36 @@ class DlnaController(private val proxy:ProxyServer) {
         for((location,peer) in locations)runCatching{describe(location,peer)}.getOrNull()?.let{devices[it.id]=it}
         return JSONArray(devices.values.map{JSONObject().put("id",it.id).put("name",it.name).put("volume",it.rc!=null)})
     }
+    /** macOS Swift host performs SSDP on each active IPv4 interface. Recheck peer URLs here. */
+    @Synchronized fun discoverApple(candidates:JSONArray):JSONArray {
+        devices.clear();current?.let{devices[it.id]=it}
+        var failure:Throwable?=null
+        val seen=HashSet<String>()
+        for(i in 0 until minOf(candidates.length(),12)) {
+            val c=candidates.optJSONObject(i)?:continue
+            val peer=c.optString("peer")
+            if(!peer.matches(Regex("[0-9]{1,3}(\\.[0-9]{1,3}){3}")))continue
+            val addr=runCatching{InetAddress.getByName(peer)}.getOrNull()?:continue
+            val url=runCatching{localUrl(c.optString("location"),addr)}.getOrNull()?:continue
+            if(!seen.add(url))continue
+            try{describe(url,addr)?.let{devices[it.id]=it}}catch(e:Exception){failure=e}
+        }
+        if(devices.isEmpty()&&failure!=null)error("发现局域网设备，但无法读取投屏服务。请确认优幕的本地网络权限后重试：${failure.message}")
+        return JSONArray(devices.values.map{JSONObject().put("id",it.id).put("name",it.name).put("volume",it.rc!=null)})
+    }
+    @Synchronized fun manualApple(location:String):JSONArray {
+        val peer=URI(location).host?:error("无效的设备描述地址")
+        require(peer.matches(Regex("[0-9]{1,3}(\\.[0-9]{1,3}){3}"))){"请输入电视的局域网 IPv4 设备描述地址"}
+        val addr=InetAddress.getByName(peer)
+        val d=describe(localUrl(location,addr),addr)?:error("该地址不是支持 DLNA 投屏的设备描述")
+        devices[d.id]=d
+        return JSONArray(listOf(JSONObject().put("id",d.id).put("name",d.name).put("volume",d.rc!=null)))
+    }
     private fun esc(value:String)=value.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;").replace("'","&apos;")
     private fun soap(service:Service,action:String,args:Map<String,String>):Element {
         val fields=args.entries.joinToString(""){"<${it.key}>${esc(it.value)}</${it.key}>"}
         val body="""<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:$action xmlns:u="${service.type}">$fields</u:$action></s:Body></s:Envelope>"""
-        val r=Http.request("POST",service.url,mapOf("Content-Type" to "text/xml; charset=utf-8","SOAPACTION" to "\"${service.type}#$action\""),body.toByteArray(Charsets.UTF_8),5000,false,512L*1024)
+        val r=Http.request("POST",service.url,mapOf("Content-Type" to "text/xml; charset=utf-8","SOAPACTION" to "\"${service.type}#$action\""),body.toByteArray(Charsets.UTF_8),5000,false,512L*1024,directLAN)
         if(r.status !in 200..299){val code=runCatching{field(xml(r.body),"errorCode")}.getOrDefault("");error("设备不支持或拒绝 $action（HTTP ${r.status}${if(code.isNotBlank())" / UPnP $code" else ""}）")}
         return xml(r.body)
     }

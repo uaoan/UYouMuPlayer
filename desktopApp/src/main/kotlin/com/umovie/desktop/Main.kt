@@ -1,16 +1,5 @@
 package com.umovie.desktop
 
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.runtime.remember
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.awt.SwingPanel
-import androidx.compose.ui.unit.DpSize
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Window
-import androidx.compose.ui.window.WindowPosition
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.window.application
-import androidx.compose.ui.window.rememberWindowState
 import com.umovie.core.Core
 import com.umovie.core.AppTransfer
 import java.util.concurrent.atomic.AtomicBoolean
@@ -40,7 +29,7 @@ import javax.swing.JButton
 import javax.swing.SwingUtilities
 import javax.swing.Timer
 
-/** Keep the Compose window, but never start Edge before the AWT peer is visible. */
+/** Start Edge only after the directly hosted AWT peer is visible. */
 private class EdgePanel(private val core: Core, private val bridge: DesktopBridge, private val dataDir: File, private val standaloneOnly: Boolean, private val lifecycle: DesktopLifecycle) : JPanel(BorderLayout()) {
     @Volatile private var display: Display? = null
     @Volatile private var closed = false
@@ -51,8 +40,16 @@ private class EdgePanel(private val core: Core, private val bridge: DesktopBridg
     private var edgeThread: Thread? = null
     private var attempted = false
     private val resizeQueued = AtomicBoolean(false)
-    private val resizeFollowUp = Runnable {
-        if (!closed) embedded?.let { if (!it.isDisposed) fitNativeParent(it) }
+    @Volatile private var resizeUntilNanos = 0L
+    // Retry on the SWT thread while native AWT bounds are arriving, not only at
+    // mouse-up. Never block Swing's drag timer waiting for the WebView thread.
+    private val resizeFollowUp = object : Runnable {
+        override fun run() {
+            val d = display ?: return
+            if (closed || d.isDisposed || standaloneMode) return
+            embedded?.let { if (!it.isDisposed) fitNativeParent(it) }
+            if (System.nanoTime() < resizeUntilNanos) d.timerExec(16, this)
+        }
     }
     @Volatile private var standaloneMode = false
     private val status = JPanel(BorderLayout()).apply { background = Color(22,25,31) }
@@ -61,11 +58,12 @@ private class EdgePanel(private val core: Core, private val bridge: DesktopBridg
     private val retry = JButton("重试")
     private val separate = JButton("独立 WebView2 窗口")
     private val watchdog = Timer(18000) {
-        if (!ready) updateStatus("界面尚未就绪。可重试或使用独立窗口；日志：startup.log")
+        if (!ready) updateStatus("界面加载超时。可重试或使用独立窗口；日志：startup.log")
     }.apply { isRepeats = false }
 
     init {
         background = Color(14,16,19)
+        status.isVisible = false
         val actions = JPanel().apply { add(retry); add(separate) }
         status.add(message, BorderLayout.CENTER); status.add(actions, BorderLayout.EAST)
         add(status, BorderLayout.NORTH); add(canvas, BorderLayout.CENTER)
@@ -73,8 +71,11 @@ private class EdgePanel(private val core: Core, private val bridge: DesktopBridg
             if ((event.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong()) != 0L) startWhenVisible()
         }
         canvas.addComponentListener(object : ComponentAdapter() {
-            override fun componentShown(e: ComponentEvent) { startWhenVisible() }
+            override fun componentShown(e: ComponentEvent) { startWhenVisible(); resizeEmbedded() }
             override fun componentResized(e: ComponentEvent) { startWhenVisible(); resizeEmbedded() }
+        })
+        canvas.addFocusListener(object : java.awt.event.FocusAdapter() {
+            override fun focusGained(e: java.awt.event.FocusEvent) { refreshNativeFocus() }
         })
         retry.addActionListener {
             ready = false; updateStatus("正在重新加载…"); watchdog.restart()
@@ -89,7 +90,7 @@ private class EdgePanel(private val core: Core, private val bridge: DesktopBridg
                     if (shell != null && !shell.isDisposed) {
                         standaloneMode = false
                         installBrowser(d, shell)
-                        shell.layout(true, true)
+                        fitNativeParent(shell)
                         navigate(shell)
                     } else if (standaloneOnly) openStandalone(d)
                     else updateStatus("原网页窗口已关闭，请使用独立 WebView2 窗口。")
@@ -102,16 +103,38 @@ private class EdgePanel(private val core: Core, private val bridge: DesktopBridg
             if (d != null && !d.isDisposed) onEdge(d, "open compatibility window") { openStandalone(d) }
             else updateStatus("WebView2 未初始化。请确认 Runtime 已安装后重试。")
         }
-        bridge.onWindowLayout = { SwingUtilities.invokeLater { if (!closed) { revalidate(); doLayout(); resizeEmbedded() } } }
+        bridge.nativeOpen = { title, folders, multiple, accept, initial ->
+            val d=display ?: error("文件选择器尚未就绪")
+            var selected=emptyArray<File>()
+            var failure:Throwable?=null
+            d.syncExec {
+                try {
+                    val owner=browser?.takeUnless{it.isDisposed}?.shell ?: error("窗口已关闭")
+                    selected=NativeOpenDialog.choose(owner,title,folders,multiple,accept,initial)
+                } catch(e:Throwable){failure=e}
+            }
+            failure?.let{throw it}; selected
+        }
+        bridge.onWindowLayout = {
+            val layoutNow = Runnable {
+                if (!closed) {
+                    // Lay out the heavyweight Canvas now, not on a later Swing validation pass.
+                    SwingUtilities.getWindowAncestor(this)?.validate()
+                    doLayout()
+                    resizeEmbedded()
+                }
+            }
+            if (SwingUtilities.isEventDispatchThread()) layoutNow.run() else SwingUtilities.invokeLater(layoutNow)
+        }
         bridge.onUiReady = { json ->
             if (!closed) {
-                ready = true; log("UI ready: $json")
+                val firstReady = !ready; ready = true; if(firstReady) log("UI ready: $json")
                 SwingUtilities.invokeLater {
-                    if (!closed) { watchdog.stop(); status.isVisible = standaloneMode; if (standaloneMode) message.text = "独立窗口已就绪，请在独立窗口操作。"; revalidate(); repaint(); resizeEmbedded() }
+                    if (!closed && firstReady) { watchdog.stop(); status.isVisible = standaloneMode; if (standaloneMode) message.text = "独立窗口已就绪，请在独立窗口操作。"; revalidate(); repaint(); resizeEmbedded() }
                 }
             }
         }
-        SwingUtilities.invokeLater { startWhenVisible() }
+        SwingUtilities.invokeLater { if (!closed) { watchdog.start(); startWhenVisible() } }
     }
 
     private fun log(s: String) {
@@ -148,10 +171,18 @@ private class EdgePanel(private val core: Core, private val bridge: DesktopBridg
                 try {
                     if (!closed) {
                         if (standaloneOnly) openStandalone(d) else {
+                            val originalListeners = canvas.componentListeners.toSet()
                             val shell = SWT_AWT.new_Shell(d, canvas)
-                            embedded = shell; shell.layout = FillLayout(); fitNativeParent(shell)
+                            // SWT 3.128 registers a synchronous ComponentListener that
+                            // blocks the AWT EDT and rescales AWT coordinates again.
+                            // Replace only that listener with our async native-pixel fit.
+                            canvas.componentListeners.filter { it !in originalListeners && it.javaClass.name.startsWith("org.eclipse.swt.awt.SWT_AWT$") }.forEach { canvas.removeComponentListener(it) }
+                            embedded = shell
+                            // No FillLayout here: one physical-pixel sizing path owns both
+                            // embedded HWNDs. The standalone shell still uses FillLayout.
+                            fitNativeParent(shell)
                             installBrowser(d, shell)
-                            shell.isVisible = true; fitNativeParent(shell); shell.layout(true, true)
+                            shell.isVisible = true; fitNativeParent(shell)
                             d.timerExec(200) { if (!closed && !shell.isDisposed) { fitNativeParent(shell); navigate(shell) } }
                         }
                         var firstError = 0L
@@ -190,37 +221,47 @@ private class EdgePanel(private val core: Core, private val bridge: DesktopBridg
         }, "webview2-ui").apply { isDaemon = true }
         edgeThread = worker; worker.start()
     }
+    fun refreshNativeFocus() {
+        if(closed||!canvas.isShowing)return
+        val d=display?:return
+        onEdge(d,"window activated") {
+            val shell=embedded
+            if(shell!=null&&!shell.isDisposed){fitNativeParent(shell);browser?.let{b->if(!b.isDisposed){b.setFocus();b.redraw()}}}
+        }
+    }
     private fun resizeEmbedded() {
         val d = display ?: return
-        if (closed || d.isDisposed || !canvas.isShowing || canvas.width < 2 || canvas.height < 2 || !resizeQueued.compareAndSet(false, true)) return
+        if (closed || d.isDisposed || standaloneMode || !canvas.isShowing || canvas.width < 2 || canvas.height < 2) return
+        resizeUntilNanos = System.nanoTime() + 120_000_000L
+        if (!resizeQueued.compareAndSet(false, true)) return
         try {
             d.asyncExec {
                 resizeQueued.set(false)
                 if (!closed && !d.isDisposed) {
                     embedded?.let { shell -> if (!shell.isDisposed) {
                         fitNativeParent(shell)
-                        // One trailing native resize, not a new timer per resize event.
-                        d.timerExec(-1, resizeFollowUp)
-                        d.timerExec(100, resizeFollowUp)
+                        // Coalesced live follow-up: check the HWNDs again next frame
+                        // if AWT's native peer has not committed its new size yet.
+                        d.timerExec(16, resizeFollowUp)
                     } }
                 }
             }
         } catch (e: RuntimeException) { resizeQueued.set(false); if (!closed) log("Resize enqueue: ${e.stackTraceToString()}") }
     }
     private fun fitNativeParent(shell: Shell) {
-        if (shell.isDisposed) return
+        if (shell.isDisposed || standaloneMode) return
         val parent = OS.GetParent(shell.handle)
         if (parent == 0L) return
-        val bounds = RECT()
-        if (OS.GetClientRect(parent, bounds)) {
-            val width = bounds.right - bounds.left
-            val height = bounds.bottom - bounds.top
-            if (width > 1 && height > 1) {
-                OS.SetWindowPos(shell.handle, 0L, 0, 0, width, height, OS.SWP_NOZORDER or OS.SWP_NOACTIVATE)
-                shell.layout(true, true)
-                browser?.let { if (!it.isDisposed && it.parent == shell) { it.setBounds(shell.clientArea); it.redraw() } }
-            }
+        val child = browser?.takeIf { !it.isDisposed && it.parent == shell }?.handle
+        // SWT's browser Resize handler updates WebView2 controller bounds using
+        // the Browser HWND client rectangle, so no extra redraw or CSS scaling.
+        NativeViewportFit.sync(parent, shell.handle, child, ::clientPixels) { handle, size ->
+            OS.SetWindowPos(handle, 0L, 0, 0, size.width, size.height, OS.SWP_NOZORDER or OS.SWP_NOACTIVATE)
         }
+    }
+    private fun clientPixels(handle: Long): ClientPixels? {
+        val rect = RECT()
+        return if (OS.GetClientRect(handle, rect)) ClientPixels(rect.right - rect.left, rect.bottom - rect.top) else null
     }
     private fun installBrowser(d: Display, shell: Shell) {
         val b = Browser(shell, SWT.EDGE)
@@ -365,19 +406,22 @@ fun main(args: Array<String>) {
     var panel: EdgePanel? = null
     var trayIcon: java.awt.TrayIcon? = null
     var awt: java.awt.Frame? = null
-    application {
+    SwingUtilities.invokeLater {
         fun restoreWindow(){
             if (!SwingUtilities.isEventDispatchThread()) { SwingUtilities.invokeLater { restoreWindow() }; return }
             if (journal.isStopping) return
-            awt?.let{frame->frame.isVisible=true;frame.extendedState=frame.extendedState and java.awt.Frame.ICONIFIED.inv();frame.toFront();frame.requestFocus()}
+            awt?.let{frame->frame.isVisible=true;frame.extendedState=frame.extendedState and java.awt.Frame.ICONIFIED.inv();frame.toFront();frame.requestFocus();panel?.refreshNativeFocus()}
         }
-        val activationTimer=remember { javax.swing.Timer(300){if(activateFile.exists() && awt!=null){activateFile.delete();journal.log("Activating existing window");restoreWindow()}}.apply{start()} }
+        val activationTimer=javax.swing.Timer(300){if(activateFile.exists() && awt!=null){activateFile.delete();journal.log("Activating existing window");restoreWindow()}}.apply{start()}
         fun shutdown(reason: String){
             if (!SwingUtilities.isEventDispatchThread()) { SwingUtilities.invokeLater { shutdown(reason) }; return }
             if (!journal.beginShutdown(reason)) return
             trayIcon?.let{runCatching{java.awt.SystemTray.getSystemTray().remove(it)}};trayIcon=null
             activationTimer.stop()
+            // Hide the top-level frame before the child WebView is disposed, avoiding a black flash.
+            awt?.isVisible=false
             val stopResult = runCatching { panel?.stopEdge() }.onFailure { journal.log("WebView stop request: ${it.stackTraceToString()}") }
+            awt?.isVisible=false
             val edge = stopResult.getOrNull()
             // Do not wait for SWT/AWT native teardown while blocking the Swing event thread.
             Thread({
@@ -390,7 +434,7 @@ fun main(args: Array<String>) {
                 finally {
                     journal.completeShutdown(clean)
                     // Keep the instance lock until the actual process exits.
-                    SwingUtilities.invokeLater { exitApplication() }
+                    SwingUtilities.invokeLater { awt?.dispose(); kotlin.system.exitProcess(if(clean) 0 else 1) }
                 }
             }, "desktop-shutdown").start()
         }
@@ -429,14 +473,28 @@ fun main(args: Array<String>) {
                 frame.isVisible=false; journal.log("Window hidden to tray; process remains active")
             }else shutdown(reason)
         }
-        val state = rememberWindowState(position = WindowPosition(Alignment.Center), size = DpSize(1280.dp, 820.dp))
-        Window(onCloseRequest = { closeWindow("native window close") }, state = state, title = "优幕 ${AppTransfer.VERSION}", undecorated = !standaloneOnly) {
-            val awtWindow = window
-            awt=awtWindow
-            runCatching { awtWindow.iconImage=object {}.javaClass.getResourceAsStream("/youmu-icon.png")!!.use{javax.imageio.ImageIO.read(it)} }
-            SwingPanel(modifier = Modifier.fillMaxSize(), factory = {
-                EdgePanel(core, DesktopBridge(core, { closeWindow("web window close") }, awtWindow, { shutdown("explicit force exit") }, journal::log), dataDir, standaloneOnly, journal).also { panel = it }
-            })
-        }
+        val frame=javax.swing.JFrame("优幕 ${AppTransfer.VERSION}")
+        awt=frame
+        frame.isUndecorated=true
+        frame.isResizable=true
+        frame.defaultCloseOperation=javax.swing.WindowConstants.DO_NOTHING_ON_CLOSE
+        frame.minimumSize=java.awt.Dimension(360,240)
+        frame.background=Color(14,16,19)
+        val bridge=DesktopBridge(core,{closeWindow("web window close")},frame,{shutdown("explicit force exit")},journal::log)
+        val edgePanel=EdgePanel(core,bridge,dataDir,standaloneOnly,journal)
+        panel=edgePanel
+        frame.contentPane=edgePanel
+        frame.addWindowListener(object:java.awt.event.WindowAdapter(){
+            override fun windowClosing(e:java.awt.event.WindowEvent){closeWindow("native window close")}
+            override fun windowActivated(e:java.awt.event.WindowEvent){panel?.refreshNativeFocus();bridge.reportWindowState()}
+            override fun windowDeiconified(e:java.awt.event.WindowEvent){panel?.refreshNativeFocus();bridge.reportWindowState()}
+        })
+        frame.addWindowStateListener{panel?.refreshNativeFocus();bridge.reportWindowState()}
+        runCatching{frame.iconImage=object {}.javaClass.getResourceAsStream("/youmu-icon.png")!!.use{javax.imageio.ImageIO.read(it)}}
+        val area=java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds
+        frame.setSize(minOf(1280,area.width),minOf(820,area.height))
+        frame.setLocationRelativeTo(null)
+        frame.isVisible=true
+        frame.validate()
     }
 }

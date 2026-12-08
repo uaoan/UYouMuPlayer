@@ -1,0 +1,6 @@
+PASS cached home immediately displayed, then fresh catalog and persisted snapshot
+PASS native back event returns settings subpage to settings
+PASS manually entered image CAPTCHA displayed and submitted to mock module
+PASS LAN detach, download page progress, estimated remaining time, reentry
+PASS merge two completed groups, offline playback retains original media identity
+PASS matching completed and downloading badges on detail page

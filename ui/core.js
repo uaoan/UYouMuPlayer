@@ -100,6 +100,7 @@ function applyTheme() {
   }
   document.body.classList.toggle("light", t === "light");
   APPEARANCES.filter(function(a){return a.id!=="classic";}).map(function(a){return a.id;}).forEach(function(n){document.body.classList.toggle("appearance-"+n,Settings.get("appearance","studio")===n);});
+  if (App.ready && window.saveHomeSnapshot)saveHomeSnapshot();
   if (App.ready && !isDesktop()) call("device.systemBars",{light:t==="light",background:getComputedStyle(document.body).getPropertyValue("--bg").trim()}).catch(function(){});
 }
 
@@ -316,7 +317,7 @@ function sheet(opts) {
     if(!anchor||closed)return;
     if(!usable(anchor)){if(opts.menuAnchor){if(closed===false)close();return;}anchor=document.querySelector(".player-stage #p-more");}
     if(!usable(anchor))return;
-    var ar=anchor.getBoundingClientRect(),margin=12,gap=10,width=Math.min(opts.menuWidth||440,innerWidth-margin*2);
+    var ar=anchor.getBoundingClientRect(),margin=12,gap=opts.menuGap||10,width=Math.min(opts.menuWidth||440,innerWidth-margin*2);
     var left=Math.max(margin,Math.min(innerWidth-width-margin,ar.left+ar.width/2-width/2));
     var above=ar.top-margin-gap,below=innerHeight-ar.bottom-margin-gap;
     var bottom=opts.preferBelow?below<Math.min(110,above):opts.menuAnchor?above>below:above>=Math.min(240,below)||above>=below;
@@ -384,7 +385,7 @@ var Router = {
   push: function (page, params) {
     if (this.current && this.current.root) this.current.scroll = this.current.root.scrollTop;
     var entry = { page: page, params: params || {}, scroll: 0 };
-    this.stack.push(entry);
+    handleBack._last=0;this.stack.push(entry);
     this.render(entry, true);
   },
   reset: function (page, params) {
@@ -455,9 +456,10 @@ var Router = {
   }
 };
 function handleBack() {
-  if (closeTopOverlay(true)) return;
-  if (Player.active && Player.handleBack()) return;
-  if (!Router.back()) {
+  if (closeTopOverlay(true)) {handleBack._last=0;return;}
+  if (Player.active && Player.handleBack()) {handleBack._last=0;return;}
+  if (Router.back()) {handleBack._last=0;return;}
+  {
     if(isDesktop())return;
     var now = Date.now();
     if (handleBack._last && now - handleBack._last < 2000) {
@@ -469,7 +471,6 @@ function handleBack() {
   }
 }
 Events.on("back", function () {
-  if(lastEdgeCommit&&Date.now()-lastEdgeCommit<450&&nativeBackAt<lastEdgeCommit){lastEdgeCommit=0;return;}
   var b=backPreview,from=b&&b.kind==="page"?getComputedStyle(b.current).transform:null;
   try{handleBack();}finally{
     var same=b&&backPreview===b&&b.kind==="page"&&b.current.isConnected;
@@ -482,23 +483,10 @@ function addAndroidBack(root){var top=root.querySelector(".topbar");if(!top||top
 function motionAllowed(){return !isDesktop()&&!matchMedia("(prefers-reduced-motion: reduce)").matches;}
 function visualSnapshot(root){var copy=root.cloneNode(true);copy.removeAttribute("id");copy.querySelectorAll("[id]").forEach(function(n){n.removeAttribute("id");});copy.querySelectorAll("video,audio,iframe,canvas,.back-to-top").forEach(function(n){n.remove();});copy.classList.remove("predictive-current","route-enter-v7");["--back-x","--back-scale","--back-radius"].forEach(function(k){copy.style.removeProperty(k);});copy.inert=true;copy.setAttribute("aria-hidden","true");return copy;}
 function clearBackPreview(){if(!backPreview)return;var p=backPreview;backPreview=null;p.current.classList.remove("predictive-current","predictive-overlay-v4");["--back-x","--back-scale","--back-radius"].forEach(function(k){p.current.style.removeProperty(k);});if(p.kind==="overlay"){p.current.style.transform=p.transform;p.current.style.transition=p.transition;}if(p.preview)p.preview.remove();}
-function previousBackEntry(){if(Router.stack.length>1)return Router.stack[Router.stack.length-2];if(Router.current&&Router.current.page!=="home"&&NAV.some(function(n){return n.id===Router.current.page;}))return mainTabs.home||null;return null;}
-function startBackPreview(data){
-  clearBackPreview();if(!motionAllowed()||!Settings.get("predictiveBack",false)||!Router.current)return;
-  var current=Router.current.root,previous=previousBackEntry(),sign=data&&data.edge===1?-1:1;
-  if(Overlays.length){var nodes=Array.from(document.querySelectorAll("#overlay-root .sheet.open,#overlay-root .dialog-mask"));var target=nodes[nodes.length-1];if(!target)return;var panel=target.querySelector(".dialog")||target;backPreview={current:panel,kind:"overlay",sign:sign,transform:panel.style.transform,transition:panel.style.transition,base:getComputedStyle(panel).transform};panel.classList.add("predictive-overlay-v4");panel.style.transition="none";return;}
-  if(!current)return;
-  var local=current.__predictiveBlocked&&current.__predictiveBlocked(),fullscreen=Player.active&&document.body.classList.contains("fullscreen-player");
-  if(!previous&&!local&&!fullscreen&&Router.stack.length<2&&Router.current.page==="home")return;
-  var preview=null;
-  if(previous&&previous.root&&!local&&!fullscreen){preview=visualSnapshot(previous.root);preview.classList.add("predictive-preview");current.parentNode.insertBefore(preview,current);preview.scrollTop=previous.scroll||0;}
-  current.classList.add("predictive-current");backPreview={current:current,preview:preview,sign:sign,kind:"page"};
-}
-function updateBackPreview(data){if(!backPreview)startBackPreview(data);if(!backPreview)return;var p=Math.max(0,Math.min(1,Number(data.progress)||0)),b=backPreview,c=b.current;if(b.kind==="overlay"){c.style.transform="translateX("+(b.sign*p*32)+"px) scale("+(1-p*.06)+") "+(b.base==="none"?"":b.base);return;}c.style.setProperty("--back-x",(b.sign*p*innerWidth*.24)+"px");c.style.setProperty("--back-scale",String(1-p*.14));c.style.setProperty("--back-radius",(p*24)+"px");if(b.preview)b.preview.style.opacity=String(.65+.35*p);}
 function captureRouteExit(root){if(!motionAllowed()||!root.animate||!root.isConnected)return null;var snap=visualSnapshot(root),b=backPreview;return {node:snap,scroll:root.scrollTop,transform:getComputedStyle(root).transform,sign:b&&b.current===root?b.sign:1};}
 function animateRouteExit(exit,root){if(!root.parentNode)return;var n=exit.node;n.classList.add("route-exit-v4");root.parentNode.appendChild(n);n.scrollTop=exit.scroll;var a=n.animate([{transform:exit.transform,opacity:1},{transform:"translateX("+(exit.sign*24)+"%) scale(.94)",opacity:0}],{duration:210,easing:"cubic-bezier(.2,.75,.2,1)"});a.onfinish=a.oncancel=function(){n.remove();};setTimeout(function(){n.remove();},350);}
 function animateLocalBack(root){if(!motionAllowed()||!root.animate||backPreview)return;root.animate([{opacity:.8,transform:"translateX(3%)"},{opacity:1,transform:"none"}],{duration:180,easing:"ease-out"});}
-Events.on("backStarted",startBackPreview);Events.on("backProgressed",updateBackPreview);Events.on("backCancelled",function(){if(!backPreview)return;var b=backPreview,c=b.current,from=getComputedStyle(c).transform;clearBackPreview();if(!c.animate||!motionAllowed())return;c.animate([{transform:from},{transform:getComputedStyle(c).transform}],{duration:180,easing:"cubic-bezier(.2,.75,.2,1)"});});
+
 function installScrollTop(root,page){
   if(!/^(home|category|library|history|favorites|sources|downloads|search)$/.test(page))return;
   var button=document.getElementById("back-to-top");if(!button){button=el('<button id="back-to-top" class="back-to-top" aria-label="回到顶部" title="回到顶部" hidden>'+icon("up")+'</button>');document.body.appendChild(button);}
@@ -606,7 +594,7 @@ function coverImg(url, ref, title) {
 // Recheck after a page completes and whenever its viewport changes, even without scrolling.
 function infiniteScroll(pageEl, fn, active) {
   var queued=false, lastWidth=-1,lastHeight=-1;
-  function check(){if(queued)return;queued=true;requestAnimationFrame(function(){queued=false;if(pageEl.isConnected&&pageEl.clientHeight>0&&(!active||active())&&pageEl.scrollTop+pageEl.clientHeight>=pageEl.scrollHeight-100)fn();});}
+  function check(){if(queued)return;queued=true;requestAnimationFrame(function(){queued=false;if(pageEl.isConnected&&!document.body.classList.contains("window-resizing")&&pageEl.clientHeight>0&&(!active||active())&&pageEl.scrollTop+pageEl.clientHeight>=pageEl.scrollHeight-100)fn();});}
   pageEl.addEventListener("scroll",check,{passive:true});
   if(window.ResizeObserver){var observer=new ResizeObserver(function(){var w=pageEl.clientWidth,h=pageEl.clientHeight;if(w!==lastWidth||h!==lastHeight){lastWidth=w;lastHeight=h;check();}});observer.observe(pageEl);}
   pageEl.__checkPagination=check;check();return check;
@@ -644,8 +632,8 @@ function topbarScrollWatch(pageEl) {
 
 /* ---------- boot / layout recovery ---------- */
 function showStartup(root, message, failed) {
-  if(!failed){root.innerHTML=skeletonGrid(12);return;}
-  root.innerHTML = '<div class="startup-status"><div class="startup-version">优幕 1.0.5</div><h2>本地页面初始化</h2><p></p></div>';
+  if(!failed){root.innerHTML="";if(window.renderHomeStartup)renderHomeStartup(root);return;}
+  root.innerHTML = '<div class="startup-status"><div class="startup-version">优幕 1.0.6</div><h2>本地页面初始化</h2><p></p></div>';
   root.querySelector("p").textContent = message;
   if (failed) {
     var b = document.createElement("button"); b.className = "btn btn-primary"; b.textContent = "重新连接";
@@ -669,7 +657,7 @@ function reportLayout(root, pageName) {
       r = root.getBoundingClientRect();
     }
     if (r.width > 1 && r.height > 1 && root.firstChild && nativeBridge()) {
-      call("device.uiReady", {page:pageName, width:Math.round(r.width),height:Math.round(r.height),version:"1.0.5",ready:App.ready}).catch(function(){});
+      call("device.uiReady", {page:pageName, width:Math.round(r.width),height:Math.round(r.height),version:"1.0.6",ready:App.ready}).catch(function(){});
     }
   }); });
 }
@@ -703,10 +691,10 @@ function boot() {
       App.platform = App.info.platform || "android";
       App.proxyBase = App.info.proxyBase || "";
       document.body.classList.add("platform-" + App.platform);
-      if(isDesktop()&&!App.info.nativeWindowDecorations)installWindowBar();
-      return call("settings.all");
+      if(isDesktop())installWindowBar();
+      return Promise.all([call("settings.all"),call("home.snapshot.get").catch(function(){return {}; })]);
     }).then(function (s) {
-      Settings.data = s || {}; if(Settings.get("aspect","contain")==="safeFit")Settings.set("aspect","contain"); if(isDesktop()){
+      Settings.data = s[0] || {};if(window.restoreHomeSnapshot)restoreHomeSnapshot(s[1]); if(Settings.get("aspect","contain")==="safeFit")Settings.set("aspect","contain"); if(isDesktop()){
         if(Settings.get("playerEngine","web")!=="web")Settings.set("playerEngine","web");
         if(!Settings.get("shortcutV109",false)){var old={back:"Numpad4",forward:"Numpad6",volumeUp:"Numpad8",volumeDown:"Numpad2",boost:"Numpad6"};Object.keys(old).forEach(function(k){if(Settings.get("shortcut:"+k,old[k])===old[k])Settings.set("shortcut:"+k,Shortcut.defaults[k]);});Settings.set("shortcutV109",true);}
       } App.ready = true; boot.running = false; applyTheme(); applyLayoutWidth();
@@ -761,7 +749,12 @@ function installWindowBar(){
   var bar=el('<div id="win-titlebar"><div class="win-drag">优幕</div><button data-win="minimize" title="最小化">−</button><button data-win="maximize" title="最大化或还原">□</button><button data-win="close" title="关闭">×</button></div>');document.body.classList.add("desktop-shell");document.body.appendChild(bar);var main=document.getElementById("main");main.style.width="";main.style.height="";
   function cmd(a){call("device.window",{action:a}).catch(function(e){toast(e.message);});}
   bar.querySelectorAll("[data-win]").forEach(function(b){b.onclick=function(){cmd(b.dataset.win);};});
-  var drag=bar.firstChild,down=false;drag.ondblclick=function(){cmd("maximize");};drag.onpointerdown=function(e){if(e.button!==0)return;down=true;drag.setPointerCapture(e.pointerId);cmd("dragStart");};function stop(){if(down){down=false;cmd("dragEnd");}}drag.onpointerup=stop;drag.onpointercancel=stop;drag.onlostpointercapture=stop;window.addEventListener("blur",stop);
+  var frozenGrids=[],resizeRelease=0;
+  function beginResize(){clearTimeout(resizeRelease);endResize();document.body.classList.add("window-resizing");document.querySelectorAll(".card-grid").forEach(function(grid){if(!grid.getClientRects().length)return;var tracks=getComputedStyle(grid).gridTemplateColumns.trim().split(/\s+/);if(!tracks.length||!tracks.every(function(x){return /^\d+(?:\.\d+)?px$/.test(x);}))return;var count=tracks.filter(function(x){return parseFloat(x)>0;}).length;if(!count)return;frozenGrids.push(grid);grid.style.setProperty("--resize-columns",String(count));grid.classList.add("resize-grid-lock");});}
+  function endResize(){frozenGrids.forEach(function(grid){grid.classList.remove("resize-grid-lock");grid.style.removeProperty("--resize-columns");});frozenGrids=[];document.body.classList.remove("window-resizing");}
+  function bindDrag(node,action,edge){var down=false;node.onpointerdown=function(e){if(e.button!==0)return;e.preventDefault();down=true;if(edge)beginResize();try{node.setPointerCapture(e.pointerId);}catch(_){}call("device.window",{action:action,edge:edge}).catch(function(err){stop();toast(err.message);});};function stop(){if(down){down=false;cmd("dragEnd");if(edge){clearTimeout(resizeRelease);resizeRelease=setTimeout(function(){endResize();var page=document.getElementById("page");if(page&&page.__checkPagination)page.__checkPagination();},120);}}}node.onpointerup=stop;node.onpointercancel=stop;node.onlostpointercapture=stop;window.addEventListener("blur",stop);}
+  var drag=bar.firstChild;drag.ondblclick=function(){cmd("maximize");};bindDrag(drag,"dragStart");var grips=el('<div id="win-resize-grips"></div>');["n","s","e","w","ne","nw","se","sw"].forEach(function(edge){var grip=el('<div class="win-resize win-resize-'+edge+'"></div>');grip.dataset.edge=edge;grips.appendChild(grip);bindDrag(grip,"resizeStart",edge);});document.body.appendChild(grips);
+  function state(v){if(v.nativeDecorated){bar.remove();grips.remove();document.body.classList.remove("desktop-shell");return;}document.body.classList.toggle("window-maximized",!!v.maximized);bar.querySelector('[data-win="maximize"]').textContent=v.maximized?"❐":"□";}Events.on("windowState",state);call("device.window",{action:"state"}).then(state).catch(function(){});
 }
 
 /* Category panels preserve actual controls, only one section is visible at a time. */
@@ -814,16 +807,7 @@ function episodeOrderButton(onChange,initial){var reversed=!!initial;var b=el('<
 function applyLayoutWidth(){var n=Math.max(60,Math.min(100,Number(Settings.get("layoutWidth",100))||100));document.documentElement.style.setProperty("--layout-width",n+"%");document.documentElement.style.setProperty("--list-scale",n/100);}
 function openAppShortcut(v){var page=typeof v==="string"?v:v&&v.page;if(!App.ready||!Router.current||!/^(search|downloads)$/.test(page||""))return;if(Router.current.page===page)return;while(Overlays.length&&closeTopOverlay()){}Router.reset("home");Router.push(page);}
 Events.on("appShortcut",openAppShortcut);
-// The native callback is authoritative. The in-app edge fallback also supports older Android/WebView builds.
-var nativeBackAt=0,edgeBack=null,lastEdgeCommit=0;
-Events.on("backStarted",function(){nativeBackAt=Date.now();edgeBack=null;});
-Events.on("backProgressed",function(){nativeBackAt=Date.now();edgeBack=null;});
-Events.on("back",function(){nativeBackAt=Date.now();edgeBack=null;});
-document.addEventListener("touchstart",function(e){if(isDesktop()||!Settings.get("predictiveBack",false)||e.touches.length!==1||Date.now()-nativeBackAt<350)return;var t=e.touches[0];if(t.clientX>28&&t.clientX<innerWidth-28)return;if(!previousBackEntry()&&!Overlays.length&&!Player.active)return;edgeBack={x:t.clientX,y:t.clientY,edge:t.clientX<innerWidth/2?0:1,active:false,p:0};},{passive:true,capture:true});
-document.addEventListener("touchmove",function(e){var b=edgeBack;if(!b||e.touches.length!==1)return;var t=e.touches[0],dx=(t.clientX-b.x)*(b.edge===1?-1:1),dy=Math.abs(t.clientY-b.y);if(!b.active&&dy>15&&dy>dx){edgeBack=null;return;}if(!b.active&&dx>12&&dx>dy*1.3){b.active=true;if(Player.active&&Player.st&&Player.st.cancelTouchGesture)Player.st.cancelTouchGesture();startBackPreview(b);}if(b.active){if(e.cancelable)e.preventDefault();e.stopPropagation();b.p=Math.max(0,Math.min(1,dx/Math.max(100,innerWidth*.36)));updateBackPreview({edge:b.edge,progress:b.p});}},{passive:false,capture:true});
-function finishEdgeBack(cancel,e){var b=edgeBack;edgeBack=null;if(!b||!b.active)return;if(e&&e.cancelable)e.preventDefault();if(e)e.stopPropagation();if(!cancel&&b.p>.36){lastEdgeCommit=Date.now();handleBack();clearBackPreview();}else{var current=backPreview&&backPreview.current,from=current&&getComputedStyle(current).transform;clearBackPreview();if(current&&current.animate)current.animate([{transform:from},{transform:getComputedStyle(current).transform}],{duration:170});}}
-document.addEventListener("touchend",function(e){finishEdgeBack(false,e);},{passive:false,capture:true});document.addEventListener("touchcancel",function(e){finishEdgeBack(true,e);},{passive:false,capture:true});
-
+// Android system back is dispatched by AndroidX; no competing in-app edge gesture.
 Events.on("playerInsets",function(v){if(Router.current&&Router.current.page==="player")document.documentElement.style.setProperty("--player-status",(Number(v&&v.top)||0)+"px");});
 Events.on("shortcutAvailable",function(){if(App.ready)call("device.takeShortcut").then(openAppShortcut).catch(function(){});});
 
@@ -844,3 +828,11 @@ function bindPosterActions(cover,d){if(cover.__posterBound)return;cover.__poster
   cover.addEventListener("pointerdown",function(e){if(e.button!==0||isDesktop())return;cancel();start={x:e.clientX,y:e.clientY};timer=setTimeout(open,520);});cover.addEventListener("pointermove",function(e){if(start&&Math.hypot(e.clientX-start.x,e.clientY-start.y)>10)cancel();});["pointerup","pointercancel","pointerleave"].forEach(function(n){cover.addEventListener(n,cancel);});host.addEventListener("contextmenu",function(e){e.preventDefault();e.stopImmediatePropagation();if(Date.now()>=suppress)open();});host.addEventListener("click",function(e){if(Date.now()<suppress){e.preventDefault();e.stopImmediatePropagation();}},true);
 }
 Events.on("posterSaved",function(v){if(v&&v.ok)toast("图片已保存");else if(v&&v.error)toast(v.error);});
+
+// Cache indicators use original source + drama + episode identity, never collection titles.
+var EpisodeCacheStatus={items:new Map(),pending:false};
+function cacheIdentity(source,drama,chapter){return JSON.stringify([String(source||""),String(drama&&(drama.id||drama.title)||""),String(chapter&&(chapter.id||chapter.title||chapter.currentEpisode)||"")]);}
+function episodeCacheBadge(node,source,drama,chapter){var mark=document.createElement("small");mark.className="episode-cache-badge";mark.dataset.cacheEpisode=cacheIdentity(source,drama,chapter);if(chapter&&chapter.offlineCacheId)mark.dataset.local="1";node.appendChild(mark);updateEpisodeCacheBadge(mark);}
+function updateEpisodeCacheBadge(mark){var st=mark.dataset.local?"completed":EpisodeCacheStatus.items.get(mark.dataset.cacheEpisode);mark.textContent=st==="completed"?"本地":st==="queued"||st==="downloading"?"下载中":st==="paused"?"已暂停":"";mark.hidden=!mark.textContent;mark.classList.toggle("local",st==="completed");}
+function pollEpisodeCache(){if(!App.ready||EpisodeCacheStatus.pending||!document.querySelector("[data-cache-episode]"))return;EpisodeCacheStatus.pending=true;call("downloads.list").then(function(ts){var map=new Map();(ts||[]).forEach(function(t){var k=cacheIdentity(t.source,t.drama,t.chapter);if(map.get(k)!=="completed")map.set(k,t.status);});EpisodeCacheStatus.items=map;document.querySelectorAll("[data-cache-episode]").forEach(updateEpisodeCacheBadge);}).catch(function(){}).finally(function(){EpisodeCacheStatus.pending=false;});}
+setInterval(pollEpisodeCache,1800);

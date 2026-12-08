@@ -222,6 +222,16 @@ class DownloadCenter(private val store: Store, private val runtime: ModuleRuntim
             }catch(_:Throwable){}finally{synchronized(this){posterPending.remove(key);posterRetryAt[key]=System.currentTimeMillis()+300000;while(posterRetryAt.size>4096)posterRetryAt.remove(posterRetryAt.keys.first())}}
         }
     }
+    @Synchronized fun merge(p:JSONObject):JSONObject {
+        val ids=p.getJSONArray("ids");val chosen=(0 until ids.length()).map{ids.getString(it)}.distinct()
+        require(chosen.size>=2){"至少选择两集"}
+        val entries=chosen.map{id->tasks[id]?.takeIf{it.optString("status")=="completed"&&!migrating(id)}?:error("只能合并已完成且未迁移的缓存")}
+        val first=entries.first();val title=p.optString("title").trim().take(200).ifBlank{first.getJSONObject("drama").optString("title","影视合集")}
+        val collection=UUID.randomUUID().toString();val before=entries.map{JSONObject(it.toString())}
+        try{entries.forEachIndexed{i,t->t.put("collectionId",collection).put("collectionTitle",title).put("collectionOrder",i).put("collectionCoverId",first.getString("id"))};persist()}
+        catch(e:Throwable){before.forEach{tasks[it.getString("id")]=it};throw e}
+        return JSONObject().put("id",collection).put("count",entries.size)
+    }
     @Synchronized fun list():JSONArray {
         val visible=tasks.values.filter { DownloadTaskPolicy.blocksDuplicate(it.optString("status")) }
         val covers=HashMap<String,String>();val completed=visible.filter{it.optString("status")=="completed"}.groupBy(::posterKey)
@@ -235,6 +245,11 @@ class DownloadCenter(private val store: Store, private val runtime: ModuleRuntim
             copy.put("partialPlayable",t.optString("type")=="hls" && File(taskFolder(id),"partial.m3u8").isFile)
             copy.optJSONObject("drama")?.remove("localCover")
             covers[posterKey(t)]?.let{copy.optJSONObject("drama")?.put("localCover",it)}
+            val cid=t.optString("collectionId")
+            if(cid.isNotBlank()){
+                val first=visible.firstOrNull{it.optString("id")==t.optString("collectionCoverId")}?:visible.filter{it.optString("collectionId")==cid}.minByOrNull{it.optInt("collectionOrder")}
+                if(first!=null){val d=JSONObject(first.getJSONObject("drama").toString());d.remove("localCover");covers[posterKey(first)]?.let{d.put("localCover",it)};d.put("title",t.optString("collectionTitle"));copy.put("collectionDrama",d).put("collectionSource",first.optString("source"))}
+            }
             copy
         })
     }
@@ -284,6 +299,11 @@ class DownloadCenter(private val store: Store, private val runtime: ModuleRuntim
         val chapters=p.optJSONArray("chapters")?:error("缺少剧集")
         val source=p.getString("source")
         val added=JSONArray()
+        val cid=p.optString("collectionId")
+        val members=if(cid.isBlank()) emptyList() else tasks.values.filter{it.optString("collectionId")==cid&&it.optString("status")!="deleted"}
+        val collection=members.firstOrNull{it.optString("source")==source && it.optJSONObject("drama")?.optString("id")==drama.optString("id")}
+        require(cid.isBlank()||collection!=null){"原始影视不属于该合集"}
+        var collectionOrder=(members.maxOfOrNull{it.optInt("collectionOrder")}?:-1)+1
         for(i in 0 until minOf(chapters.length(),500)) {
             val chapter=chapters.optJSONObject(i)?:continue
             val key=source+"|"+drama.optString("id").ifBlank{drama.optString("title")}+"|"+chapter.optString("id").ifBlank{chapter.optString("title").ifBlank{(i+1).toString()}}
@@ -299,6 +319,7 @@ class DownloadCenter(private val store: Store, private val runtime: ModuleRuntim
             val id=UUID.randomUUID().toString()
             val t=JSONObject().put("storageRoot",destination.absolutePath).put("id",id).put("key",key).put("source",source).put("drama",drama).put("chapter",chapter)
                 .put("index",chapter.optInt("currentEpisode",i+1)).put("status","queued").put("bytes",0).put("total",0).put("speed",0).put("progress",0)
+            collection?.let{t.put("collectionId",cid).put("collectionTitle",it.optString("collectionTitle")).put("collectionCoverId",it.optString("collectionCoverId")).put("collectionOrder",collectionOrder++)}
             tasks[id]=t;added.put(id)
         }
         persist();pump();return JSONObject().put("added",added.length())

@@ -1,0 +1,2 @@
+Windows: PASS actual video, compositor, top margin, mouse/touch selection, only one frozen, arrow, exact copy payload, ten live effects preserving x animation, click-to-resume, independent strength and preview
+Android: PASS actual video, compositor, top margin, mouse/touch selection, only one frozen, arrow, exact copy payload, ten live effects preserving x animation, click-to-resume, independent strength and preview

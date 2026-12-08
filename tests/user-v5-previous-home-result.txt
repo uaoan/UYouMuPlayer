@@ -1,0 +1,7 @@
+PASS real flat source categories grouped, exact original ID used
+PASS all reference parent tabs and children
+PASS floating filter hidden while scrolling, shown after full cover+idle, anchored bubble selects category
+PASS all-categories menu still lists original categories
+PASS explicit nested categories and native rule filters
+PASS live resize holds columns across breakpoint and releases after drag
+PASS Android responsive inline and floating filter

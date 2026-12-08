@@ -70,7 +70,7 @@ class MainActivity : ComponentActivity() {
         val generation = ++startupGeneration
         startupPanel?.animate()?.cancel()
         startupPanel?.alpha = 1f
-        startupPanel?.visibility = View.VISIBLE
+        startupPanel?.visibility = View.GONE
         startupLog("load start")
         webView?.loadUrl(core.proxy.uiUrl)
         mainHandler.postDelayed({
@@ -206,8 +206,7 @@ class MainActivity : ComponentActivity() {
             isAppearanceLightNavigationBars = false
         }
 
-        if (android.os.Build.VERSION.SDK_INT >= 34) installPlatformBack()
-        else onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackStarted(backEvent: BackEventCompat) {
                 emit("backStarted", JSONObject().put("edge", backEvent.swipeEdge).put("progress", backEvent.progress).toString())
             }
@@ -237,6 +236,8 @@ class MainActivity : ComponentActivity() {
         }
         val browser = WebView(this).apply {
             webView = this
+            // Hide the native horizontal indicator as well as the home CSS filter scrollbars.
+            isHorizontalScrollBarEnabled = false
             settings.javaScriptEnabled = true
             // Keep the normal hardware-accelerated WebView; do not force a whole-view bitmap layer.
             setLayerType(View.LAYER_TYPE_NONE, null)
@@ -300,9 +301,9 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(24, 36, 24, 24)
             setBackgroundColor(0xFF0E1013.toInt())
-            repeat(6) { index ->
-                addView(View(this@MainActivity).apply { background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = 16f; setColor(0xFF252A33.toInt()) }; alpha=0.9f }, LinearLayout.LayoutParams(-1, if(index==0) 64 else 100).apply { bottomMargin=18 })
-            }
+            visibility = View.GONE
+            addView(TextView(this@MainActivity).apply { text = "本地页面加载失败"; setTextColor(0xFFFFFFFF.toInt()); textSize = 18f })
+            addView(Button(this@MainActivity).apply { text = "重试"; setOnClickListener { beginPageLoad() } })
         }
         startupPanel = recovery
         container.addView(recovery, FrameLayout.LayoutParams(-1, -1))
@@ -310,20 +311,6 @@ class MainActivity : ComponentActivity() {
         container.post { ViewCompat.requestApplyInsets(container); beginPageLoad() }
     }
 
-    @android.annotation.TargetApi(34)
-    private fun installPlatformBack() {
-        onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
-            object : android.window.OnBackAnimationCallback {
-                override fun onBackStarted(backEvent: android.window.BackEvent) {
-                    emit("backStarted", JSONObject().put("edge", backEvent.swipeEdge).put("progress", backEvent.progress).toString())
-                }
-                override fun onBackProgressed(backEvent: android.window.BackEvent) {
-                    emit("backProgressed", JSONObject().put("edge", backEvent.swipeEdge).put("progress", backEvent.progress).toString())
-                }
-                override fun onBackCancelled() { emit("backCancelled", "{}") }
-                override fun onBackInvoked() { emit("back", "{}") }
-            })
-    }
     private fun shortcutPage(intent: Intent?): String? = when(intent?.action) {
         "com.umovie.app.SHORTCUT_SEARCH" -> "search"
         "com.umovie.app.SHORTCUT_DOWNLOADS" -> "downloads"
@@ -355,7 +342,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startCacheServiceIfNeeded(){
-        if(!core.downloads.hasActive())return
+        if(!core.hasBackgroundWork())return
         runCatching { androidx.core.content.ContextCompat.startForegroundService(this,Intent(this,CacheService::class.java)) }
             .onFailure{startupLog("cache foreground service: "+it.message)}
     }
@@ -369,7 +356,7 @@ class MainActivity : ComponentActivity() {
             scope.launch {
                 var result = core.dispatch(method, params)
                 if(method=="app.info")result=runCatching { JSONObject(result).apply{optJSONObject("data")?.put("androidSdk",android.os.Build.VERSION.SDK_INT)}.toString() }.getOrDefault(result)
-                if(method=="downloads.add"||method=="downloads.action")runOnUiThread { startCacheServiceIfNeeded() }
+                if(method=="downloads.add"||method=="downloads.action"||method=="lan.send"||method=="lan.confirm")runOnUiThread { startCacheServiceIfNeeded() }
                 resolve(id, result)
             }
         }
@@ -583,7 +570,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        if(::core.isInitialized){core.stopLan();if(isFinishing)core.logvar.stop()}
+        if(::core.isInitialized){core.stopLanUi();if(isFinishing)core.logvar.stop()}
         exo?.close(); exo = null
         startupGeneration++
         mainHandler.removeCallbacksAndMessages(null)

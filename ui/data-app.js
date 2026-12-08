@@ -46,7 +46,7 @@ RemoteApp.showNotice=function(notice){if(!notice||notice.enable!==true||!String(
 RemoteApp.showUpdate=function(cfg){
   if(!cfg.newer)return Promise.resolve();var u=cfg.update||{},forced=u.forceUpdate===true,lines=Array.isArray(u.updateContent)?u.updateContent.map(String):[],m=updateModal(u.title||"发现新版本","优幕 · 软件更新",forced);RemoteApp.force=forced;
   if(forced&&Player.active&&Player.st&&Player.st.video)Player.st.video.pause();
-  var meta=el('<div class="remote-meta"><span></span><strong></strong><span></span></div>');meta.children[0].textContent="当前 "+(cfg.currentVersion||"1.0.5");meta.children[1].textContent="新版 "+u.version;meta.children[2].textContent=u.updateTime||"";m.body.appendChild(meta);
+  var meta=el('<div class="remote-meta"><span></span><strong></strong><span></span></div>');meta.children[0].textContent="当前 "+(cfg.currentVersion||"1.0.6");meta.children[1].textContent="新版 "+u.version;meta.children[2].textContent=u.updateTime||"";m.body.appendChild(meta);
   var list=el('<div class="remote-changes"><h3>更新内容</h3></div>');lines.forEach(function(line){var p=el('<div class="remote-change"></div>');linkedText(p,line);list.appendChild(p);});m.body.appendChild(list);
   var link=el('<div class="remote-link"><h3>更新链接</h3><div></div></div>');linkedText(link.lastChild,cfg.url);m.body.appendChild(link);
   if(forced){var warning=el('<p class="remote-warning">此版本必须更新后才能继续使用。若下载失败，可以重试或退出应用。</p>');m.body.appendChild(warning);}

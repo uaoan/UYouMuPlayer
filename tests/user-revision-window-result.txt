@@ -1,0 +1,3 @@
+PASS settings FPS persistence call, all 8 options, 3-option arrow menu, thread setting, directory change, hidden idle migration and exact horizontal alignment
+PASS real Chromium Web Animations compositor, advancing time, pause, and cleanup {'moving': True, 'paused': True, 'removed': True, 'animation': True}
+PASS simulated 240 Hz pacing for all options: {'0': 240, '20': 20, '30': 30, '60': 60, '90': 90, '120': 120, '180': 180, '240': 240}

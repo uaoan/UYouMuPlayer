@@ -1,0 +1,26 @@
+PASS SSDP response parsing, LAN IPv4 validation and same-peer URL isolation
+PASS namespace XML, entity rejection, escaping and playback time conversion
+PASS controller discovery, manual device, SOAP load/play/status/pause/seek/volume/rate/stop with mocked TV
+PASS relay selection, local-cache URI and cleanup on successful replacement, failed load and stop (mock listener)
+PASS Apple cast failure/retry/manual device dialog (mock bridge)
+PASS iOS Swift parse
+PASS macOS Swift parse
+iosApp/Info.plist: OK
+macOSApp/Info.plist: OK
+iosApp/YouMu.entitlements: OK
+iosApp/YouMu.xcodeproj/project.pbxproj: OK
+macOSApp/YouMu.xcodeproj/project.pbxproj: OK
+PASS JS syntax: ui/core.js
+PASS JS syntax: ui/data-app.js
+PASS JS syntax: ui/lan-transfer.js
+PASS JS syntax: ui/pages.js
+PASS JS syntax: ui/player.js
+PASS JS syntax: ui/cast.js
+PASS JS syntax: ui/anime4k.js
+PASS JS syntax: shared/src/main/resources/umovie/host_shim.js
+PASS host-shim playlist, error propagation, ID format
+PASS playback HLS detection and variant field inheritance
+PASS Apple-only cast UI JS syntax
+PASS macOS Foundation process bridge typecheck with discovery stub
+PASS offline cached HLS relative paths, token and episode isolation
+PASS opaque route lookup, HLS rewriting, token and origin isolation, unsupported protection rejection

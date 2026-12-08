@@ -34,7 +34,8 @@ object Http {
         body: ByteArray?,
         timeoutMs: Long,
         followRedirects: Boolean,
-        maxBodyBytes: Long = 32L * 1024 * 1024
+        maxBodyBytes: Long = 32L * 1024 * 1024,
+        directLAN: Boolean = false
     ): HttpResult {
         var c = client
         if (timeoutMs > 0) {
@@ -46,6 +47,7 @@ object Http {
         }
         if (!followRedirects) c = c.newBuilder().followRedirects(false).followSslRedirects(false).build()
 
+        if (directLAN) c = c.newBuilder().proxy(java.net.Proxy.NO_PROXY).build()
         val builder = Request.Builder().url(url)
         var hasUA = false
         for ((k, v) in headers) {

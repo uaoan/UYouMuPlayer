@@ -28,10 +28,10 @@ android {
         applicationId = "com.umovie.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 24
+        versionCode = 25
         // Both Android ABIs published by the dependency server; never package a Windows PE.
         ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a") }
-        versionName = "1.0.5"
+        versionName = "1.0.6"
     }
 
     compileOptions {

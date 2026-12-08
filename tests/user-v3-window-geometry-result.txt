@@ -1,0 +1,1 @@
+PASS eight resize directions, minimum sizes, opposite-edge anchoring, negative monitor coordinates

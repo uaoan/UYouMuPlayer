@@ -77,7 +77,7 @@ Pages.layoutEditor=function(root){
  item("创建本地备份","保留独立的布局快照",function(){call("layout.backup").then(function(){toast("布局备份已保存");}).catch(error);});
  item("恢复本地备份","选择之前保存的布局",function(){call("layout.backups").then(function(list){if(!list.length){toast("暂无布局备份");return;}chooseSheet("恢复布局",list.map(function(x){return {v:x,label:x};}),null,function(name){call("layout.restore",{name:name}).then(LayoutEditor.reload).catch(error);});}).catch(error);});
  item("导出布局文件","UTF-8 JSON，仅包含布局与按钮样式",function(){call("device.saveBackup",{kind:"layout",text:JSON.stringify(LayoutEditor.profile(),null,2)}).catch(error);});
- item("导入布局文件","导入之前导出的布局 JSON",function(){pickFile("*/*").then(function(f){var p=LayoutEditor.validate(JSON.parse(f.text));return confirmDlg({title:"应用此布局？",body:"将替换当前布局设置，不影响观看记录。"}).then(function(ok){if(ok)return LayoutEditor.save(p);});}).catch(error);});
+ item("导入布局文件","导入之前导出的布局 JSON",function(){pickFile(isDesktop()?".json,application/json":"*/*").then(function(f){var p=LayoutEditor.validate(JSON.parse(f.text));return confirmDlg({title:"应用此布局？",body:"将替换当前布局设置，不影响观看记录。"}).then(function(ok){if(ok)return LayoutEditor.save(p);});}).catch(error);});
  item("局域网导出","通过配对码安全发送布局",function(){openLanTransfer({kind:"layout"});});
  item("局域网导入","接收另一台设备的布局",function(){openLanTransfer({kind:"layout",receive:true,onDone:LayoutEditor.reload});});
  item("恢复默认布局","清除全部组件排序和自定义按钮",function(){confirmDlg({title:"恢复默认布局？",body:"已保存的备份不受影响。"}).then(function(ok){if(ok)LayoutEditor.save({format:"youmu-layout",schema:1,groups:{},buttons:{}}).then(function(){location.reload();}).catch(error);});});

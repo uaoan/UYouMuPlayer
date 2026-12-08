@@ -1,0 +1,8 @@
+Traceback (most recent call last):
+  File "/mnt/data/revision/tests/startup-smoke.py", line 42, in <module>
+    page.locator('[data-nav=settings]:visible').click();page.get_by_text('视频源',exact=True).wait_for();check_bounds(page,width,height)
+                                                                                                         ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^
+  File "/mnt/data/revision/tests/startup-smoke.py", line 34, in check_bounds
+    assert r['x'] >= 0 and r['y'] >= 0 and r['x']+r['width'] <= width+1 and r['y']+r['height'] <= height+1,r
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: {'x': 21.411048889160156, 'y': 0, 'width': 389.99999237060547, 'height': 786}

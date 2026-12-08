@@ -1,0 +1,185 @@
+// !$*UTF8*$!
+{
+archiveVersion = 1;
+classes = {};
+objectVersion = 56;
+objects = {
+61723ABB3244E50B3564CEAD = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../appleShared/Sources/SSDPDiscovery.swift"; sourceTree = "<group>"; };
+B5960597A62A5723E4D51660 = {isa = PBXBuildFile; fileRef = 61723ABB3244E50B3564CEAD; };
+
+B7AAAA0DF2BC8B43FC9D05B4 = {
+isa = PBXFileReference;
+lastKnownFileType = sourcecode.swift;
+path = "Sources/AppDelegate.swift";
+sourceTree = "<group>";
+};
+0D45274DB3E79B80FCE5587E = {
+isa = PBXFileReference;
+lastKnownFileType = sourcecode.swift;
+path = "Sources/JVMBackend.swift";
+sourceTree = "<group>";
+};
+F86836B44EE38E46242786E3 = {
+isa = PBXFileReference;
+lastKnownFileType = sourcecode.swift;
+path = "../appleShared/Sources/BridgeTypes.swift";
+sourceTree = "<group>";
+};
+B7CD4BFB262BC44D72698F47 = {
+isa = PBXFileReference;
+lastKnownFileType = sourcecode.swift;
+path = "../appleShared/Sources/FileActions.swift";
+sourceTree = "<group>";
+};
+9DC1B5CBFD2418DD823ACA6A = {
+isa = PBXFileReference;
+lastKnownFileType = sourcecode.swift;
+path = "../appleShared/Sources/WebHost.swift";
+sourceTree = "<group>";
+};
+52FBA1EAF1A8CF14565CF729 = {
+isa = PBXFileReference;
+lastKnownFileType = folder.assetcatalog;
+path = "Assets.xcassets";
+sourceTree = "<group>";
+};
+95DCCFEFEABAEFEB67407EBA = {
+isa = PBXFileReference;
+lastKnownFileType = text.plist.xml;
+path = "Info.plist";
+sourceTree = "<group>";
+};
+EF053A9EB2304E3C39A520F2 = {
+isa = PBXFileReference;
+explicitFileType = wrapper.application;
+includeInIndex = 0;
+path = "YouMuMacOS.app";
+sourceTree = BUILT_PRODUCTS_DIR;
+};
+2F07BB4BD6748F15BD30CE00 = {
+isa = PBXGroup;
+children = (EF053A9EB2304E3C39A520F2,);
+name = Products;
+sourceTree = "<group>";
+};
+4FC4EC44BC28EB3D9C6C9D48 = {
+isa = PBXGroup;
+children = (61723ABB3244E50B3564CEAD, B7AAAA0DF2BC8B43FC9D05B4, 0D45274DB3E79B80FCE5587E, F86836B44EE38E46242786E3, B7CD4BFB262BC44D72698F47, 9DC1B5CBFD2418DD823ACA6A, 52FBA1EAF1A8CF14565CF729, 95DCCFEFEABAEFEB67407EBA, 2F07BB4BD6748F15BD30CE00,);
+sourceTree = "<group>";
+};
+A46A65FF90F30D524B830CCB = {
+isa = PBXBuildFile;
+fileRef = B7AAAA0DF2BC8B43FC9D05B4;
+};
+2A61E8E2DB8BA8F1165DEBD8 = {
+isa = PBXBuildFile;
+fileRef = 0D45274DB3E79B80FCE5587E;
+};
+5324503DB5EAE581CB8179AB = {
+isa = PBXBuildFile;
+fileRef = F86836B44EE38E46242786E3;
+};
+393F6A18B5BCE5A3FBD165B9 = {
+isa = PBXBuildFile;
+fileRef = B7CD4BFB262BC44D72698F47;
+};
+F9B4B72F2B389E09AC0E3C38 = {
+isa = PBXBuildFile;
+fileRef = 9DC1B5CBFD2418DD823ACA6A;
+};
+C60508A0C001E8509F10A5E0 = {
+isa = PBXSourcesBuildPhase;
+buildActionMask = 2147483647;
+files = (B5960597A62A5723E4D51660, A46A65FF90F30D524B830CCB, 2A61E8E2DB8BA8F1165DEBD8, 5324503DB5EAE581CB8179AB, 393F6A18B5BCE5A3FBD165B9, F9B4B72F2B389E09AC0E3C38,);
+runOnlyForDeploymentPostprocessing = 0;
+};
+959E0C9A298B8C974D0CAF6B = {
+isa = PBXFrameworksBuildPhase;
+buildActionMask = 2147483647;
+files = ();
+runOnlyForDeploymentPostprocessing = 0;
+};
+C63B0041518FDF98A3A13A7B = {
+isa = PBXBuildFile;
+fileRef = 52FBA1EAF1A8CF14565CF729;
+};
+9D30FFB8559DEE5060B1FB31 = {
+isa = PBXResourcesBuildPhase;
+buildActionMask = 2147483647;
+files = (C63B0041518FDF98A3A13A7B,);
+runOnlyForDeploymentPostprocessing = 0;
+};
+B57FAEE841C7C8EF270C1A47 = {
+isa = PBXShellScriptBuildPhase;
+alwaysOutOfDate = 1;
+buildActionMask = 2147483647;
+files = ();
+inputPaths = ();
+outputPaths = ();
+name = "Prepare shared UI and backend";
+runOnlyForDeploymentPostprocessing = 0;
+shellPath = /bin/sh;
+shellScript = "set -eu\npython3 \"$SRCROOT/../appleShared/prepare-ui.py\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/WebUI\"\ntest -x \"$SRCROOT/BackendBundle/runtime/bin/java\" || { echo \"error: Run macOSApp/build-backend.sh before building\"; exit 1; }\nrm -rf \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/BackendBundle\"\nditto \"$SRCROOT/BackendBundle\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/BackendBundle\"\n";
+};
+EB311071C71F03905FD3E886 = {
+isa = XCBuildConfiguration;
+buildSettings = {PRODUCT_NAME = "YouMuMacOS"; PRODUCT_BUNDLE_IDENTIFIER = com.umovie.app.macos; MARKETING_VERSION = 1.0.6; CURRENT_PROJECT_VERSION = 25; INFOPLIST_FILE = Info.plist; GENERATE_INFOPLIST_FILE = NO; CODE_SIGN_STYLE = Automatic; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; SWIFT_EMIT_LOC_STRINGS = NO; ENABLE_APP_SANDBOX = NO; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks"; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; };
+name = Debug;
+};
+43D1B88CECF23D170AB7044A = {
+isa = XCBuildConfiguration;
+buildSettings = {PRODUCT_NAME = "YouMuMacOS"; PRODUCT_BUNDLE_IDENTIFIER = com.umovie.app.macos; MARKETING_VERSION = 1.0.6; CURRENT_PROJECT_VERSION = 25; INFOPLIST_FILE = Info.plist; GENERATE_INFOPLIST_FILE = NO; CODE_SIGN_STYLE = Automatic; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; SWIFT_EMIT_LOC_STRINGS = NO; ENABLE_APP_SANDBOX = NO; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks"; SWIFT_OPTIMIZATION_LEVEL = "-O"; };
+name = Release;
+};
+37871A9D790864D5DE8CB69E = {
+isa = XCConfigurationList;
+buildConfigurations = (EB311071C71F03905FD3E886, 43D1B88CECF23D170AB7044A,);
+defaultConfigurationIsVisible = 0;
+defaultConfigurationName = Release;
+};
+318066C024F95F278427462D = {
+isa = PBXNativeTarget;
+buildConfigurationList = 37871A9D790864D5DE8CB69E;
+buildPhases = (C60508A0C001E8509F10A5E0, 959E0C9A298B8C974D0CAF6B, 9D30FFB8559DEE5060B1FB31, B57FAEE841C7C8EF270C1A47,);
+buildRules = ();
+dependencies = ();
+name = YouMuMacOS;
+productName = YouMuMacOS;
+productReference = EF053A9EB2304E3C39A520F2;
+productType = "com.apple.product-type.application";
+packageProductDependencies = ();
+};
+11BFBA98E9EE7350B4EB8E16 = {
+isa = XCBuildConfiguration;
+buildSettings = {SDKROOT = macosx; SWIFT_VERSION = 5.0; CLANG_ENABLE_MODULES = YES; ENABLE_USER_SCRIPT_SANDBOXING = NO; MACOSX_DEPLOYMENT_TARGET = 12.0; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; };
+name = Debug;
+};
+0E22E74D6F12DF6423018625 = {
+isa = XCBuildConfiguration;
+buildSettings = {SDKROOT = macosx; SWIFT_VERSION = 5.0; CLANG_ENABLE_MODULES = YES; ENABLE_USER_SCRIPT_SANDBOXING = NO; MACOSX_DEPLOYMENT_TARGET = 12.0; SWIFT_OPTIMIZATION_LEVEL = "-O"; };
+name = Release;
+};
+AF61B1806EF31D1DA19C6F64 = {
+isa = XCConfigurationList;
+buildConfigurations = (11BFBA98E9EE7350B4EB8E16, 0E22E74D6F12DF6423018625,);
+defaultConfigurationIsVisible = 0;
+defaultConfigurationName = Release;
+};
+CB88655D2B0034B677B19FAB = {
+isa = PBXProject;
+attributes = {LastUpgradeCheck = 1600;};
+buildConfigurationList = AF61B1806EF31D1DA19C6F64;
+compatibilityVersion = "Xcode 14.0";
+developmentRegion = en;
+hasScannedForEncodings = 0;
+knownRegions = (en, Base, "zh-Hans");
+mainGroup = 4FC4EC44BC28EB3D9C6C9D48;
+productRefGroup = 2F07BB4BD6748F15BD30CE00;
+projectDirPath = "";
+projectRoot = "";
+targets = (318066C024F95F278427462D,);
+packageReferences = ();
+};
+};
+rootObject = CB88655D2B0034B677B19FAB;
+}

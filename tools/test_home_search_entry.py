@@ -32,7 +32,7 @@ with sync_playwright() as p:
         if not desktop:
             assert page.locator('#tabbar [data-nav]').evaluate_all('es=>es.map(e=>e.dataset.nav)')==['home','category','library','settings']
             page.locator('#tabbar [data-nav=category]').tap();expect(page.locator('.category-page')).to_be_visible();page.locator('#tabbar [data-nav=home]').tap();expect(page.locator('#btn-search')).to_be_visible()
-        page.evaluate("App.info={};Router.push('about')");expect(page.locator('.about-box')).to_contain_text('版本 1.0.5')
+        page.evaluate("App.info={};Router.push('about')");expect(page.locator('.about-box')).to_contain_text('版本 1.0.6')
         assert not errors,errors
         print(f'{"Windows" if desktop else "Android"} {width}px: PASS theme layout, equal button dimensions, centered search, search results, return, relocated refresh'+(', four original tabs' if not desktop else ''),flush=True);page.close()
     browser.close()

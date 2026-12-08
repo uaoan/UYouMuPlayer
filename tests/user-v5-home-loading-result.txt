@@ -1,0 +1,7 @@
+PASS uncached home list shows animated poster skeleton; success removes it
+PASS each group defaults to one row, independent expand/collapse; short groups have no toggle
+PASS select hidden option after expansion; selection and expansion survive redraw; active option stays visible when collapsed
+PASS floating bubble still has all options and requests correct filter
+PASS stale request ignored; error and empty state replace skeleton; retry restores skeleton
+PASS Windows cached startup keeps real cards during background refresh, no skeleton flash
+PASS responsive width changes recalculate one-row capacity without losing options

@@ -18,8 +18,16 @@ class DesktopBridge(
 ) {
     @Volatile var onUiReady: ((String) -> Unit)? = null
     @Volatile var onWindowLayout: (() -> Unit)? = null
+    @Volatile var nativeOpen: ((String,Boolean,Boolean,String,File?) -> Array<File>)? = null
+    private val pickingNative = java.util.concurrent.atomic.AtomicBoolean(false)
+    private fun openNative(title:String,folders:Boolean=false,multiple:Boolean=false,accept:String="*/*",initial:File?=null):Array<File> {
+        check(pickingNative.compareAndSet(false,true)){"已有文件选择窗口打开"}
+        try { return (nativeOpen ?: error("Windows 文件选择器尚未就绪"))(title,folders,multiple,accept,initial) }
+        finally { pickingNative.set(false) }
+    }
     private var fullscreenBounds: java.awt.Rectangle? = null
     private var fullscreenState = Frame.NORMAL
+    private var fullscreenDevice:java.awt.GraphicsDevice?=null
     @Volatile var standaloneFullscreen: ((Boolean) -> Unit)? = null
     @Volatile var standaloneWindow: ((String) -> Unit)? = null
     private var stagedUpdate: File? = null
@@ -30,6 +38,24 @@ class DesktopBridge(
     private var miniState=Frame.NORMAL
     private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
     private var dragOffset:java.awt.Point?=null
+    private var maxDragOrigin:java.awt.Point?=null
+    private var resizeEdge:String?=null
+    private var resizeOrigin:java.awt.Point?=null
+    private var resizeBounds:java.awt.Rectangle?=null
+    private var normalBounds:java.awt.Rectangle?=null
+    private fun maximized()=(awtWindow as? Frame)?.let{it.extendedState and Frame.MAXIMIZED_BOTH != 0}?:false
+    private fun windowState()=JSONObject().put("maximized",maximized()).put("nativeDecorated",standaloneWindow!=null)
+    fun reportWindowState(){if(!closed.get())emit("windowState",windowState().toString())}
+    private fun workArea():java.awt.Rectangle {
+        val gc=awtWindow.graphicsConfiguration;val r=java.awt.Rectangle(gc.bounds);val i=java.awt.Toolkit.getDefaultToolkit().getScreenInsets(gc)
+        r.x+=i.left;r.y+=i.top;r.width-=i.left+i.right;r.height-=i.top+i.bottom;return r
+    }
+    private fun toggleMaximize(frame:Frame){
+        stopDrag()
+        if(maximized()){frame.extendedState=Frame.NORMAL;normalBounds?.let{frame.bounds=it}}
+        else{normalBounds=frame.bounds;frame.maximizedBounds=workArea();frame.extendedState=Frame.MAXIMIZED_BOTH}
+        reportWindowState()
+    }
     private val dragTimer = javax.swing.Timer(16) {
         if (!closed.get()) try { moveDraggedWindow() } catch (e: RuntimeException) { diagnostic("Window drag: ${e.stackTraceToString()}"); stopDrag() }
     }.apply { isCoalesce = true }
@@ -43,13 +69,32 @@ class DesktopBridge(
     private fun moveDraggedWindow() {
         if (!awtWindow.isShowing) { stopDrag(); return }
         val pos = java.awt.MouseInfo.getPointerInfo()?.location ?: return
-        val off = dragOffset ?: return
+        val edge=resizeEdge;val origin=resizeOrigin;val bounds=resizeBounds
+        if(edge!=null&&origin!=null&&bounds!=null){
+            if(maximized()||fullscreenBounds!=null){stopDrag();return}
+            val r=WindowResize.bounds(bounds,edge,pos.x-origin.x,pos.y-origin.y,awtWindow.minimumSize)
+            if (awtWindow.bounds != r) {
+                awtWindow.bounds = r
+                // Force the Swing/Canvas layout during each live drag tick.
+                onWindowLayout?.invoke() ?: awtWindow.validate()
+            }
+            return
+        }
         val frame = awtWindow as? Frame
-        if (frame != null && frame.extendedState and Frame.MAXIMIZED_BOTH != 0) return
+        val start=maxDragOrigin
+        if(frame!=null&&maximized()&&start!=null){
+            if(start.distance(pos)<6)return
+            val ratio=((start.x-frame.x).toDouble()/frame.width.coerceAtLeast(1)).coerceIn(0.0,1.0)
+            val r=normalBounds?:java.awt.Rectangle(frame.x,frame.y,1024,720)
+            frame.extendedState=Frame.NORMAL;frame.setBounds(pos.x-(r.width*ratio).toInt(),pos.y-16,r.width,r.height)
+            maxDragOrigin=null;dragOffset=java.awt.Point(pos.x-frame.x,pos.y-frame.y);reportWindowState()
+        }
+        val off = dragOffset ?: return
+        if (maximized()) return
         val x = pos.x - off.x; val y = pos.y - off.y
         if (awtWindow.x != x || awtWindow.y != y) awtWindow.setLocation(x, y)
     }
-    private fun stopDrag() { dragTimer.stop(); dragOffset = null }
+    private fun stopDrag() { dragTimer.stop(); dragOffset = null; maxDragOrigin=null; resizeEdge=null;resizeOrigin=null;resizeBounds=null }
     private fun restoreMini() {
         val bounds=miniBounds?:return; miniBounds=null; awtWindow.isAlwaysOnTop=false; awtWindow.bounds=bounds
         (awtWindow as? Frame)?.extendedState=miniState
@@ -70,9 +115,9 @@ class DesktopBridge(
     private val playbackPool=Executors.newFixedThreadPool(3){r->Thread(r,"playback-resolve").apply{isDaemon=true}}
     fun close() {
         if (!closed.compareAndSet(false, true)) return
-        val clearWindowHooks = Runnable { stopDrag(); awtWindow.removeWindowFocusListener(focusListener) }
+        val clearWindowHooks = Runnable { stopDrag(); fullscreenDevice?.let{if(it.fullScreenWindow===awtWindow)it.fullScreenWindow=null};fullscreenDevice=null;awtWindow.removeWindowFocusListener(focusListener) }
         if (SwingUtilities.isEventDispatchThread()) clearWindowHooks.run() else SwingUtilities.invokeLater(clearWindowHooks)
-        sendScript = null; onUiReady = null; onWindowLayout = null
+        sendScript = null; onUiReady = null; onWindowLayout = null; nativeOpen = null
         standaloneWindow = null; standaloneFullscreen = null
         pool.shutdownNow(); playbackPool.shutdownNow()
     }
@@ -148,13 +193,18 @@ class DesktopBridge(
             "device.window" -> onEdt(id, method) {
                 val a=p.optString("action");val stand=standaloneWindow
                 if (a == "close") diagnostic("Explicit device.window close")
-                if(stand!=null){stand(a);ok(id,true);return@onEdt}
+                if(stand!=null){if(a=="state")ok(id,JSONObject().put("nativeDecorated",true).put("maximized",false)) else {stand(a);ok(id,true)};return@onEdt}
                 val frame=awtWindow as? Frame
                 when(a){
                     "minimize" -> minimize()
-                    "maximize" -> if(miniBounds!=null)restoreMini() else if(frame!=null) frame.extendedState=if(frame.extendedState and Frame.MAXIMIZED_BOTH!=0)Frame.NORMAL else Frame.MAXIMIZED_BOTH
+                    "maximize" -> if(miniBounds!=null)restoreMini() else if(frame!=null&&fullscreenBounds==null)toggleMaximize(frame)
                     "close" -> {restoreMini();exit()}
-                    "dragStart" -> {val pos=java.awt.MouseInfo.getPointerInfo()?.location;dragOffset=pos?.let{java.awt.Point(it.x-awtWindow.x,it.y-awtWindow.y)};if(dragOffset!=null)dragTimer.start()}
+                    "state" -> {ok(id,windowState());return@onEdt}
+                    "resizeStart" -> {stopDrag();val edge=p.optString("edge");if(!maximized()&&fullscreenBounds==null&&edge in WindowResize.edges){resizeOrigin=java.awt.MouseInfo.getPointerInfo()?.location;resizeBounds=awtWindow.bounds;resizeEdge=edge;if(resizeOrigin!=null)dragTimer.start()}}
+                    "dragStart" -> {stopDrag();val pos=java.awt.MouseInfo.getPointerInfo()?.location;if(pos!=null&&fullscreenBounds==null){
+                        if(frame!=null&&maximized())maxDragOrigin=pos
+                        dragOffset=java.awt.Point(pos.x-awtWindow.x,pos.y-awtWindow.y);dragTimer.start()
+                    }}
                     "drag" -> Unit
                     "dragEnd" -> { moveDraggedWindow(); stopDrag() }
                 }
@@ -166,19 +216,8 @@ class DesktopBridge(
             }
             "device.chooseDownloadFolder" -> pool.execute {
                 try {
-                    var selected: File? = null
                     val current = File(core.downloads.path())
-                    SwingUtilities.invokeAndWait {
-                        val chooser = javax.swing.JFileChooser().apply {
-                            dialogTitle = "选择视频下载文件夹（支持其他磁盘）"
-                            fileSelectionMode = javax.swing.JFileChooser.DIRECTORIES_ONLY
-                            isMultiSelectionEnabled = false
-                            isAcceptAllFileFilterUsed = false
-                            if (current.isDirectory) currentDirectory = current
-                        }
-                        if (chooser.showOpenDialog(awtWindow) == javax.swing.JFileChooser.APPROVE_OPTION) selected = chooser.selectedFile
-                    }
-                    val dir = selected
+                    val dir = openNative("选择视频下载文件夹（支持其他磁盘）",folders=true,initial=current).firstOrNull()
                     ok(id, if (dir == null) JSONObject.NULL else core.downloads.changePath(dir))
                 } catch (e: Exception) {
                     resolve(id, JSONObject().put("ok",false).put("error","无法更改下载位置：${e.message ?: "请检查文件夹权限"}").toString())
@@ -206,8 +245,10 @@ class DesktopBridge(
                             fullscreenBounds = awtWindow.bounds
                             fullscreenState = frame?.extendedState ?: Frame.NORMAL
                             frame?.extendedState = Frame.NORMAL
-                            awtWindow.bounds = awtWindow.graphicsConfiguration.bounds
+                            val device=awtWindow.graphicsConfiguration.device
+                            fullscreenDevice=device;device.fullScreenWindow=awtWindow
                         } else if (!on) {
+                            fullscreenDevice?.let{if(it.fullScreenWindow===awtWindow)it.fullScreenWindow=null};fullscreenDevice=null
                             fullscreenBounds?.let { awtWindow.bounds = it }
                             frame?.extendedState = fullscreenState
                             fullscreenBounds = null
@@ -231,8 +272,8 @@ class DesktopBridge(
             "device.importModuleFolders", "device.importModuleZips" -> {
                 ok(id,true)
                 pool.execute { try {
-                    val folders=method.endsWith("Folders");var selected=emptyArray<File>()
-                    SwingUtilities.invokeAndWait { val d=javax.swing.JFileChooser();d.dialogTitle=if(folders)"选择一个或多个视频源文件夹" else "选择 ZIP 模块包";d.isMultiSelectionEnabled=true;d.fileSelectionMode=if(folders)javax.swing.JFileChooser.DIRECTORIES_ONLY else javax.swing.JFileChooser.FILES_ONLY;if(!folders){d.fileFilter=javax.swing.filechooser.FileNameExtensionFilter("ZIP 模块包","zip");d.isAcceptAllFileFilterUsed=false};if(d.showOpenDialog(awtWindow)==javax.swing.JFileChooser.APPROVE_OPTION)selected=d.selectedFiles.ifEmpty{arrayOf(d.selectedFile)} }
+                    val folders=method.endsWith("Folders")
+                    val selected=openNative(if(folders)"选择视频源文件夹" else "选择 ZIP 模块包",folders=folders,multiple=true,accept=if(folders)"*/*" else ".zip")
                     val result=org.json.JSONArray();var installed=0
                     for(f in selected)try{if(folders){val mf=File(f,"manifest.json");val js=File(f,"main.js");require(mf.isFile&&js.isFile&&mf.length()<=8*1024*1024&&js.length()<=8*1024*1024){"缺少模块文件或文件过大"};core.modules.installFiles(mf.readText(),js.readText());installed++}else{require(f.length()<=com.umovie.core.ModuleStore.MAX_BUNDLE){"ZIP 超过 32MB"};val r=core.modules.importBundle(f.readBytes());installed+=r.getJSONArray("installed").length();val failed=r.getJSONArray("failed");for(i in 0 until failed.length())result.put(failed.getJSONObject(i))}}catch(e:Exception){result.put(JSONObject().put("id",f.name).put("error",e.message?:"导入失败"))}
                     emit("moduleImported",JSONObject().put("cancelled",selected.isEmpty()).put("installed",installed).put("failed",result).toString())
@@ -242,23 +283,9 @@ class DesktopBridge(
                 val accept = p.optString("accept", "*/*")
                 ok(id, JSONObject().put("pending", true))
                 pool.execute {
-                    var chosen: File? = null
-                    var selected = emptyArray<File>()
-                    SwingUtilities.invokeAndWait {
-                        val frame = awtWindow as? Frame
-                        val dlg = FileDialog(frame, "选择模块文件", FileDialog.LOAD)
-                        dlg.isMultipleMode = p.optBoolean("multiple")
-                        when {
-                            accept.contains("zip") -> dlg.setFilenameFilter { _, n -> n.lowercase().endsWith(".zip") }
-                            accept.contains("json") -> dlg.setFilenameFilter { _, n -> n.lowercase().endsWith(".json") }
-                            accept.contains("js") -> dlg.setFilenameFilter { _, n -> n.lowercase().endsWith(".js") }
-                        }
-                        dlg.isVisible = true
-                        selected = dlg.files
-                        val dir = dlg.directory
-                        val file = dlg.file
-                        if (dir != null && file != null) chosen = File(dir, file)
-                    }
+                    val selected=try { openNative("选择导入文件",multiple=p.optBoolean("multiple"),accept=accept) }
+                    catch(e:Throwable){emit("filePicked",JSONObject().put("cancelled",true).put("error",e.message?:"无法打开文件选择器").toString());return@execute}
+                    val chosen=selected.firstOrNull()
                     if(p.optBoolean("multiple")) {
                         try {
                             if(selected.isEmpty())emit("filePicked",JSONObject().put("cancelled",true).toString())

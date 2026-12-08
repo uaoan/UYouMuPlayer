@@ -1,0 +1,7 @@
+PASS Windows cached real home, fresh catalog, theme snapshot
+PASS custom titlebar and resize handle cursor, start/end, maximized visibility (mock bridge)
+PASS merge menu, covers, vertical spacing and collection marker
+PASS download more in completed and pending groups; all episodes, local/active status and select-all exclusion
+PASS local video preferred, network only for uncached episodes, no silent network fallback on missing local file
+PASS danmaku hover freezes, click maintains pause, menu gap, move away resumes
+PASS Android removed predictive option, native back still works

@@ -39,7 +39,7 @@ class CacheService:Service(){
     private val handler=Handler(Looper.getMainLooper())
     private lateinit var core:Core
     private val tick=object:Runnable{
-        override fun run(){if(core.downloads.hasActive())handler.postDelayed(this,1500)else{stopForeground(STOP_FOREGROUND_REMOVE);stopSelf()}}
+        override fun run(){if(core.hasBackgroundWork())handler.postDelayed(this,1500)else{stopForeground(STOP_FOREGROUND_REMOVE);stopSelf()}}
     }
     override fun onCreate(){super.onCreate();core=AppCore.get(this)
         val nm=getSystemService(NotificationManager::class.java)
@@ -47,7 +47,7 @@ class CacheService:Service(){
     }
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
         val open=PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val notification=Notification.Builder(this,"umovie-cache").setContentTitle("优幕 视频缓存").setContentText("正在后台下载已加入的剧集").setSmallIcon(android.R.drawable.stat_sys_download).setContentIntent(open).setOngoing(true).build()
+        val notification=Notification.Builder(this,"umovie-cache").setContentTitle("优幕 视频缓存").setContentText("正在后台下载或传输剧集").setSmallIcon(android.R.drawable.stat_sys_download).setContentIntent(open).setOngoing(true).build()
         startForeground(105,notification);handler.removeCallbacks(tick);handler.post(tick);return START_NOT_STICKY
     }
     override fun onTimeout(startId:Int,fgsType:Int){core.downloads.pauseActive();stopForeground(STOP_FOREGROUND_REMOVE);stopSelf()}

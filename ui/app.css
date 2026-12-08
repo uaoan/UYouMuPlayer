@@ -1438,7 +1438,7 @@ body .sheet.lv-match-sheet{backdrop-filter:none;background:var(--surface);}
 .lv-player-entry .lv-entry-copy small{font-size:11px;color:var(--text2);font-weight:400;line-height:1.4;}
 .lv-player-entry .lv-entry-arrow{font-size:23px;flex:none;line-height:1;}
 
-/* v1.0.5 · independent list presentation and title alignment, across all palettes. */
+/* v1.0.6 · independent list presentation and title alignment, across all palettes. */
 .card-linear-meta{display:none}
 .grid-choice-row{display:grid;gap:8px;padding:12px 0;border-bottom:1px solid var(--line)}
 .grid-choice-row>strong{font-size:13px;font-weight:600}
@@ -1477,3 +1477,68 @@ body [data-grid-mode="list"] .card-grid .sk-cover{grid-row:1/3;height:auto;paddi
 .lv-match-secondary .lv-auto strong{color:var(--primary)}.lv-match-secondary .btn:hover,.lv-match-secondary .btn:focus-visible{border-color:var(--primary)}
 .lvm-confirm .lvm-selected-stats{color:var(--lv-accent);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 @media(max-width:320px){.lv-match-secondary{grid-template-columns:1fr}}
+
+/* Real cached home, manual image verification, and persistent cache task indicators. */
+.image-captcha-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:8px 0}.image-captcha-row img{display:block;max-width:100%;max-height:130px;min-height:42px;object-fit:contain;border-radius:6px;background:#fff}.acct-tabs[hidden]{display:none!important}
+.episode-cache-badge{display:block;font-size:10px;line-height:1.2;color:var(--accent,#d5ab70);font-weight:600;white-space:nowrap}.episode-cache-badge[hidden]{display:none!important}.episode-cache-badge.local{color:var(--text,#e8eaed);opacity:.85}.ep-btn:has(.episode-cache-badge:not([hidden])){flex-direction:column;gap:2px;height:auto;min-height:44px;padding-block:5px}.cache-lan-summary{margin:8px 0 12px;padding:10px;border:1px solid var(--line,#41444a);border-radius:10px}.cache-lan-summary[hidden]{display:none}.cache-lan-summary .lan-task{margin-top:8px}.merge-choices{max-height:45vh;overflow:auto;margin:12px 0}
+
+/* Custom Windows caption and eight independent resizing hit targets. */
+#win-resize-grips{position:fixed;inset:0;z-index:10000;pointer-events:none}
+.win-resize{position:absolute;pointer-events:auto;touch-action:none;user-select:none}
+.win-resize-n{left:10px;right:10px;top:0;height:5px;cursor:n-resize}
+.win-resize-s{left:10px;right:10px;bottom:0;height:6px;cursor:s-resize}
+.win-resize-e{right:0;top:10px;bottom:10px;width:6px;cursor:e-resize}
+.win-resize-w{left:0;top:10px;bottom:10px;width:6px;cursor:w-resize}
+.win-resize-ne,.win-resize-nw,.win-resize-se,.win-resize-sw{width:10px;height:10px}
+.win-resize-ne{right:0;top:0;cursor:ne-resize}.win-resize-nw{left:0;top:0;cursor:nw-resize}
+.win-resize-se{right:0;bottom:0;cursor:se-resize}.win-resize-sw{left:0;bottom:0;cursor:sw-resize}
+body.window-maximized #win-resize-grips,body.fullscreen-player #win-resize-grips{display:none}
+#win-titlebar .win-drag{user-select:none;cursor:default}
+.merge-choices{display:grid;gap:10px;margin:14px 0 18px}
+.merge-choice{width:100%;margin:3px 0;padding:12px;gap:12px;text-align:left;min-height:94px}
+.merge-choice>.offline-poster{flex:0 0 54px;width:54px;height:76px;aspect-ratio:2/3;border-radius:7px;overflow:hidden}
+.merge-choice-info{flex:1;min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:5px}
+.merge-choice-info strong{overflow-wrap:anywhere;font-size:14px}.merge-choice-info small,.cache-choice-state{color:var(--text2);font-size:12px}
+.merge-collection-badge{font-size:10px;padding:2px 7px;border-radius:5px;background:var(--primary-dim);color:var(--primary);font-weight:650}
+.cache-more-download{flex:none;white-space:nowrap;margin-left:auto}.cache-more-download svg{width:14px;height:14px}
+.cache-episodes .cache-choice{flex-wrap:wrap;min-width:0}.cache-choice-state{flex-basis:100%;padding-left:22px}.cache-choice-state:empty{display:none}
+.cache-choice:has(input:disabled){opacity:.7}
+.danmaku-sprite.dm-hovered .dm-glyph{outline:1px solid rgba(255,255,255,.8);border-radius:4px}
+
+/* Stable live resize: no hover/geometry animation or breakpoint column churn until release. */
+body.platform-windows .page,body.platform-windows .search-result-pane{scrollbar-gutter:stable}
+body.window-resizing *,body.window-resizing *::before,body.window-resizing *::after{transition:none!important}
+body.window-resizing .card-grid.resize-grid-lock{grid-template-columns:repeat(var(--resize-columns),minmax(0,1fr))!important}
+body.window-resizing .card-grid .card-cover img{transform:none!important}
+/* Home filters stay in normal scroll flow; only a small anchor is shown after they are fully covered. */
+#catalog-filters,.home-filter-menu{min-width:0}
+#catalog-filters .catalog-filter-row,.home-filter-menu .catalog-filter-row{display:grid;grid-template-columns:48px minmax(0,1fr);align-items:start;gap:8px;padding:4px 0}
+#catalog-filters .catalog-filter-label,.home-filter-menu .catalog-filter-label{padding-top:7px;overflow-wrap:anywhere}
+#catalog-filters .catalog-filter-options,.home-filter-menu .catalog-filter-options{display:flex;flex-wrap:wrap;overflow:visible;gap:6px;min-width:0}
+#catalog-filters .catalog-filter-options .chip,.home-filter-menu .catalog-filter-options .chip{white-space:normal;overflow-wrap:anywhere;min-height:32px;max-width:100%;padding:6px 12px}
+.home-filter-fab{position:fixed;right:18px;bottom:18px;z-index:50;display:flex;align-items:center;gap:7px;min-height:44px;padding:10px 16px;border:1px solid var(--primary);border-radius:999px;background:var(--surface);color:var(--primary);box-shadow:0 5px 20px #0004;white-space:nowrap}
+.home-filter-fab[hidden]{display:none!important}.home-filter-fab svg{width:19px;height:19px}
+.home-filter-menu{padding:4px 0}
+
+/* v5 · One-line inline filters; full options remain available in the floating bubble. */
+.catalog-filter-controls{min-width:0}
+#catalog-filters .catalog-filter-controls{display:flex;align-items:flex-start;gap:6px}
+#catalog-filters .catalog-filter-options{flex:1 1 0;flex-wrap:nowrap;overflow:hidden;align-items:center}
+#catalog-filters .catalog-filter-options .chip{flex:0 0 auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;overflow-wrap:normal}
+#catalog-filters .catalog-filter-row.expanded .catalog-filter-options{flex-wrap:wrap;overflow:visible}
+#catalog-filters .catalog-filter-row.expanded .catalog-filter-options .chip{white-space:normal;overflow-wrap:anywhere}
+#catalog-filters .catalog-filter-expand{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:2px;min-height:32px;padding:5px 4px;color:var(--primary);font-size:12px;white-space:nowrap;border-radius:var(--radius-s)}
+#catalog-filters .catalog-filter-expand svg{width:14px;height:14px;flex:none}
+#catalog-filters .catalog-filter-row.expanded .catalog-filter-expand svg{transform:rotate(180deg)}
+#catalog-filters .catalog-filter-expand[hidden],#catalog-filters .catalog-filter-options .chip[hidden]{display:none!important}
+.home-catalog-skeleton{width:100%;min-width:0;pointer-events:none}
+.light .home-catalog-skeleton .sk::after{background:linear-gradient(90deg,transparent,rgba(255,255,255,.48),transparent)}
+@media(prefers-reduced-motion:reduce){.home-catalog-skeleton .sk::after{animation:none}}
+
+/* 1.0.6: Hide horizontal filter scrollbars on Android only; keep touch scrolling. */
+body.platform-android .home-page :is(.catalog-nav,.tabs,#cats,#catalog-filters,.catalog-filter-controls,.catalog-filter-options,.category-filter,.category-filter-controls,.chips),
+body.platform-android .home-filter-menu :is(.chips,.catalog-filter-controls,.catalog-filter-options),
+body.platform-android .category-filter-controls.horizontal .chips { scrollbar-width:none !important; -ms-overflow-style:none; }
+body.platform-android .home-page :is(.catalog-nav,.tabs,#cats,#catalog-filters,.catalog-filter-controls,.catalog-filter-options,.category-filter,.category-filter-controls,.chips)::-webkit-scrollbar,
+body.platform-android .home-filter-menu :is(.chips,.catalog-filter-controls,.catalog-filter-options)::-webkit-scrollbar,
+body.platform-android .category-filter-controls.horizontal .chips::-webkit-scrollbar { display:none !important; width:0 !important; height:0 !important; }
