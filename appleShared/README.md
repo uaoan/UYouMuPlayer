@@ -1,4 +1,4 @@
-# 优幕 1.0.6 Apple 平台移植工程（开发预览）
+# 优幕 1.0.7 Apple 平台移植工程（开发预览）
 
 本目录与 `iosApp/`、`macOSApp/` 组成真实 Swift 原生工程，不是 Android APK/Windows EXE 的封装。Android、Windows 继续使用根项目原有 Gradle 模块；苹果端不加入根 Gradle 构建图，避免破坏原有构建。
 

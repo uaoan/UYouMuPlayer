@@ -43,11 +43,14 @@ import java.util.Base64
 
 @androidx.media3.common.util.UnstableApi
 class MainActivity : ComponentActivity() {
+    companion object { private var lastRendererRecovery = 0L }
     private lateinit var core: Core
     private var webView: WebView? = null
     private var contentFrame: FrameLayout? = null
     private var immersivePlayback = false
     private var playerEdgeToEdge = false
+    private var activityForeground = false
+    private var themeBackground = 0xFF0E1013.toInt()
     private var lightStatusBars = false
     private var pendingShortcut: String? = null
     private var exo: NativePlayback? = null
@@ -57,6 +60,7 @@ class MainActivity : ComponentActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pageReady = false
     private var startupGeneration = 0
+    @Volatile private var checkpointEnabled = true
     private fun startupLog(message: String) {
         Log.i("UMovieStartup", message.take(500))
         runCatching {
@@ -96,28 +100,17 @@ class MainActivity : ComponentActivity() {
         scope.launch { try { contentResolver.openOutputStream(uri,"wt")?.use{it.write(bytes)} ?: error("无法写入图片");emit("posterSaved",JSONObject().put("ok",true).toString()) }catch(e:Throwable){emit("posterSaved",JSONObject().put("error",e.message?:"保存图片失败").toString())} }
     }
     private var pendingExport: String? = null
-    private var stagedUpdate: File? = null
-    private val updating = java.util.concurrent.atomic.AtomicBoolean(false)
     private val savePicker = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         val text = pendingExport; pendingExport = null
         if(uri==null||text==null){emit("backupSaved",JSONObject().put("cancelled",true).toString());return@registerForActivityResult}
         scope.launch { try { contentResolver.openOutputStream(uri,"wt")?.use{it.write(text.toByteArray(Charsets.UTF_8))} ?: error("无法写入文件");emit("backupSaved",JSONObject().put("ok",true).toString()) }
         catch(e:Throwable){emit("backupSaved",JSONObject().put("error",e.message?:"保存失败").toString())} }
     }
-    @Suppress("DEPRECATION")
-    private fun verifyApk(file:File) {
-        val pm=packageManager
-        val incoming=pm.getPackageArchiveInfo(file.absolutePath,android.content.pm.PackageManager.GET_SIGNATURES)?:error("无效 APK 文件")
-        val installed=pm.getPackageInfo(packageName,android.content.pm.PackageManager.GET_SIGNATURES)
-        require(incoming.packageName==packageName){"安装包应用 ID 不一致"}
-        require(incoming.signatures?.toSet()==installed.signatures?.toSet()&&!incoming.signatures.isNullOrEmpty()){ "安装包签名与当前应用不一致" }
-        require(incoming.versionCode>=installed.versionCode){"安装包构建号低于当前应用"}
-    }
-
     private var pendingModuleZip: ByteArray? = null
+    private var moduleExportEvent = "moduleExported"
     private val moduleSavePicker = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
-        val bytes=pendingModuleZip;pendingModuleZip=null
-        if(uri==null||bytes==null)emit("moduleExported",JSONObject().put("cancelled",true).toString()) else scope.launch { try { contentResolver.openOutputStream(uri,"wt")?.use{it.write(bytes)}?:error("无法写入 ZIP");emit("moduleExported",JSONObject().put("ok",true).toString()) }catch(e:Throwable){emit("moduleExported",JSONObject().put("error",e.message?:"导出失败").toString())} }
+        val bytes=pendingModuleZip;pendingModuleZip=null;val event=moduleExportEvent;moduleExportEvent="moduleExported"
+        if(uri==null||bytes==null)emit(event,JSONObject().put("cancelled",true).toString()) else scope.launch { try { contentResolver.openOutputStream(uri,"wt")?.use{it.write(bytes)}?:error("无法写入 ZIP");emit(event,JSONObject().put("ok",true).toString()) }catch(e:Throwable){emit(event,JSONObject().put("error",e.message?:"导出失败").toString())} }
     }
     private fun moduleBytes(uri:Uri,max:Int):ByteArray = contentResolver.openInputStream(uri)?.use{input->val out=java.io.ByteArrayOutputStream();val buf=ByteArray(8192);while(true){val n=input.read(buf);if(n<0)break;require(out.size()+n<=max){"文件过大"};out.write(buf,0,n)};out.toByteArray()}?:error("无法读取文件")
     private val moduleZipPicker=registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){uris ->
@@ -127,6 +120,8 @@ class MainActivity : ComponentActivity() {
         }
     }
     private data class SourceFolder(val id:String,val name:String,val manifest:Uri,val script:Uri)
+    private var pendingFolderSelection: Pair<String, List<SourceFolder>>? = null
+
     private fun treeChildren(tree:Uri,id:String):List<Triple<String,String,String>> {
         val result=mutableListOf<Triple<String,String,String>>()
         contentResolver.query(android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(tree,id),arrayOf(android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE),null,null,null)?.use{c->while(c.moveToNext())result.add(Triple(c.getString(0),c.getString(1),c.getString(2)))}
@@ -135,7 +130,11 @@ class MainActivity : ComponentActivity() {
     private val moduleFolderPicker=registerForActivityResult(ActivityResultContracts.OpenDocumentTree()){tree ->
         if(tree==null)emit("moduleImported",JSONObject().put("cancelled",true).toString()) else scope.launch {
             try { val root=android.provider.DocumentsContract.getTreeDocumentId(tree);val children=treeChildren(tree,root);val dirs=listOf(Triple(root,"当前文件夹",android.provider.DocumentsContract.Document.MIME_TYPE_DIR))+children.filter{it.third==android.provider.DocumentsContract.Document.MIME_TYPE_DIR};val folders=dirs.mapNotNull{dir->val fs=if(dir.first==root)children else treeChildren(tree,dir.first);val mf=fs.find{it.second=="manifest.json"&&it.third!=android.provider.DocumentsContract.Document.MIME_TYPE_DIR};val js=fs.find{it.second=="main.js"&&it.third!=android.provider.DocumentsContract.Document.MIME_TYPE_DIR};if(mf==null||js==null)null else SourceFolder(dir.first,dir.second,android.provider.DocumentsContract.buildDocumentUriUsingTree(tree,mf.first),android.provider.DocumentsContract.buildDocumentUriUsingTree(tree,js.first))};require(folders.isNotEmpty()){ "当前目录及其直接子文件夹中没有完整模块" }
-                runOnUiThread { val chosen=BooleanArray(folders.size){true};android.app.AlertDialog.Builder(this@MainActivity).setTitle("选择要导入的视频源文件夹").setMultiChoiceItems(folders.map{it.name}.toTypedArray(),chosen){_,i,on->chosen[i]=on}.setNegativeButton("取消"){_,_->emit("moduleImported",JSONObject().put("cancelled",true).toString())}.setOnCancelListener{emit("moduleImported",JSONObject().put("cancelled",true).toString())}.setPositiveButton("导入"){_,_->scope.launch{val failed=org.json.JSONArray();var n=0;for((i,f) in folders.withIndex())if(chosen[i])try{core.modules.installFiles(String(moduleBytes(f.manifest,8*1024*1024),Charsets.UTF_8),String(moduleBytes(f.script,8*1024*1024),Charsets.UTF_8));n++}catch(e:Throwable){failed.put(JSONObject().put("id",f.name).put("error",e.message?:"导入失败"))};emit("moduleImported",JSONObject().put("installed",n).put("failed",failed).toString())}}.show() }
+                runOnUiThread {
+                    val token = java.util.UUID.randomUUID().toString()
+                    pendingFolderSelection = token to folders
+                    emit("moduleFolderSelection", JSONObject().put("token", token).put("folders", org.json.JSONArray(folders.map { it.name })).toString())
+                }
             }catch(e:Throwable){emit("moduleImported",JSONObject().put("error",e.message?:"文件夹读取失败").toString())}
         }
     }
@@ -190,6 +189,7 @@ class MainActivity : ComponentActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WebView.setWebContentsDebuggingEnabled(false)
         pendingShortcut = shortcutPage(intent)
         core = AppCore.get(applicationContext)
         startCacheServiceIfNeeded()
@@ -245,6 +245,9 @@ class MainActivity : ComponentActivity() {
             settings.mediaPlaybackRequiresUserGesture = false
             settings.allowFileAccess = false
             settings.allowContentAccess = false
+            settings.allowFileAccessFromFileURLs = false
+            settings.allowUniversalAccessFromFileURLs = false
+            settings.safeBrowsingEnabled = true
             settings.useWideViewPort = true
             settings.loadWithOverviewMode = false
             setInitialScale(0)
@@ -263,8 +266,33 @@ class MainActivity : ComponentActivity() {
                 }
             }
             webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                    val uri = request.url
+                    if (request.isForMainFrame || request.method != "GET" || !uri.isHierarchical ||
+                        uri.scheme != "http" || uri.host != "127.0.0.1" || uri.port != core.proxy.port || uri.path != "/p" ||
+                        uri.getQueryParameter("t") != core.proxy.accessToken || uri.getQueryParameter("img") != "1" || uri.getQueryParameter("nativePoster") != "1") return null
+                    // WebView calls this on a worker thread. Deliver bounded, validated image bytes directly.
+                    val result = runCatching { core.proxy.nativePoster(uri.toString()) }.getOrNull()
+                    if (result == null) {
+                        startupLog("poster native fallback: failed (see UMoviePoster log)")
+                        return WebResourceResponse("text/plain", "UTF-8", 502, "Bad Gateway", mapOf("Cache-Control" to "no-store"), java.io.ByteArrayInputStream(byteArrayOf()))
+                    }
+                    val (bytes, mime) = result
+                    startupLog("poster native fallback: $mime ${bytes.size} bytes")
+                    return WebResourceResponse(mime, null, 200, "OK", mapOf("Cache-Control" to "private, max-age=3600", "X-Content-Type-Options" to "nosniff", "Access-Control-Allow-Origin" to "*"), java.io.ByteArrayInputStream(bytes))
+                }
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-                    request.isForMainFrame && request.url.toString() != core.proxy.uiUrl
+                    if(request.isForMainFrame) request.url.toString() != core.proxy.uiUrl
+                    else request.url.toString() !in listOf("about:blank","about:srcdoc")
+                override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                    val now=android.os.SystemClock.elapsedRealtime()
+                    startupLog("WebView renderer terminated; crashed=${detail.didCrash()}")
+                    runCatching { exo?.close() }; exo=null
+                    (view.parent as? android.view.ViewGroup)?.removeView(view)
+                    view.destroy(); webView=null; pageReady=false
+                    if(lastRendererRecovery==0L || now-lastRendererRecovery>30000L){lastRendererRecovery=now;recreate()} else finish()
+                    return true
+                }
                 override fun onPageFinished(view: WebView, url: String) {
                     if (url != core.proxy.uiUrl) return
                     startupLog("page finished")
@@ -273,6 +301,7 @@ class MainActivity : ComponentActivity() {
                     view.evaluateJavascript("if(typeof startUi==='function'){startUi();} if(typeof boot==='function'){boot();}", null)
                 }
                 override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
+                    if (!request.isForMainFrame && request.url.isHierarchical && request.url.getQueryParameter("img") == "1") startupLog("poster WebView error ${error.errorCode}")
                     if (request.isForMainFrame) {
                         startupLog("main frame error ${error.errorCode}: ${error.description}")
                         startupLog("本地页面加载失败：${error.description}（${error.errorCode}）")
@@ -283,6 +312,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+                    if (!request.isForMainFrame && request.url.isHierarchical && request.url.getQueryParameter("img") == "1") startupLog("poster proxy HTTP ${response.statusCode}")
                     if (request.isForMainFrame) {
                         startupLog("main frame HTTP ${response.statusCode}")
                         startupLog("本地页面 HTTP ${response.statusCode}")
@@ -348,6 +378,13 @@ class MainActivity : ComponentActivity() {
     }
     inner class Bridge {
         @JavascriptInterface
+        fun readUiCheckpoint(): String = getSharedPreferences("ui-checkpoint", MODE_PRIVATE).getString("route", "").orEmpty()
+        @JavascriptInterface
+        fun writeUiCheckpoint(value: String) {
+            if(checkpointEnabled && value.length <= 32768) getSharedPreferences("ui-checkpoint", MODE_PRIVATE).edit().putString("route", value).apply()
+        }
+
+        @JavascriptInterface
         fun post(method: String, params: String, id: Int) {
             if (method.startsWith("device.")) {
                 handleDevice(method, params, id)
@@ -365,6 +402,10 @@ class MainActivity : ComponentActivity() {
     private fun handleDevice(method: String, params: String, id: Int) {
         val p = runCatching { JSONObject(params) }.getOrElse { JSONObject() }
         when (method) {
+            "device.posterDiagnostics" -> scope.launch {
+                val logs = runCatching { File(filesDir, "startup.log").readLines().filter { it.contains(" poster ") }.takeLast(30).joinToString("\n") }.getOrDefault("")
+                ok(id, "Android SDK ${android.os.Build.VERSION.SDK_INT}\n" + core.proxy.posterReport() + "\n" + logs)
+            }
             "device.savePoster" -> {
                 scope.launch { try { val raw=p.getString("png");require(raw.length<=12*1024*1024){"图片过大"};val bytes=android.util.Base64.decode(raw,android.util.Base64.DEFAULT);require(bytes.size in 8..8*1024*1024 && bytes.take(8).map{it.toInt() and 255}==listOf(137,80,78,71,13,10,26,10)){"无效 PNG 图片"};val name=p.optString("name","影视封面").map{if(it.isLetterOrDigit()||it=='-'||it=='_'||it==' ')it else '_'}.joinToString("").take(80).ifBlank{"影视封面"}+".png";runOnUiThread { if(pendingPoster!=null){resolve(id,JSONObject().put("ok",false).put("error","已有图片保存窗口").toString());return@runOnUiThread};pendingPoster=bytes;runCatching{posterPicker.launch(name);ok(id,true)}.onFailure{pendingPoster=null;resolve(id,JSONObject().put("ok",false).put("error","无法打开保存窗口").toString())} } }catch(e:Throwable){resolve(id,JSONObject().put("ok",false).put("error",e.message?:"保存失败").toString())} }
             }
@@ -375,15 +416,7 @@ class MainActivity : ComponentActivity() {
             "device.openExternal" -> runOnUiThread {
                 runCatching { val uri=Uri.parse(p.getString("url"));require(uri.scheme in listOf("https","http")&&!uri.host.isNullOrBlank());startActivity(Intent(Intent.ACTION_VIEW,uri));ok(id,true) }.onFailure{resolve(id,JSONObject().put("ok",false).put("error","无法打开链接").toString())}
             }
-            "device.downloadUpdate" -> {
-                if(!updating.compareAndSet(false,true)){resolve(id,JSONObject().put("ok",false).put("error","正在下载更新").toString());return}
-                stagedUpdate=null;ok(id,true)
-                scope.launch { try { val f=core.remoteApp.download { received,total -> emit("updateProgress",JSONObject().put("received",received).put("total",total).toString()) };verifyApk(f);stagedUpdate=f;emit("updateFinished",JSONObject().put("ok",true).put("path",f.name).toString()) }
-                    catch(e:Throwable){emit("updateFinished",JSONObject().put("error",e.message?:"更新失败").toString())}finally{updating.set(false)} }
-            }
-            "device.installUpdate" -> runOnUiThread {
-                runCatching { val f=stagedUpdate?:error("请先下载更新");if(!packageManager.canRequestPackageInstalls()){startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:$packageName")));error("请允许安装未知应用，返回后再次点击安装")};verifyApk(f);val uri=androidx.core.content.FileProvider.getUriForFile(this,"$packageName.updates",f);startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));ok(id,true) }.onFailure{resolve(id,JSONObject().put("ok",false).put("error",it.message?:"无法安装").toString())}
-            }
+            "device.downloadUpdate", "device.installUpdate" -> resolve(id,JSONObject().put("ok",false).put("error","安卓版本不再在应用内安装更新，请通过官方发布渠道下载签名 APK").toString())
             "device.haptic" -> runOnUiThread {
                 val kind = if(p.optString("kind")=="long") android.view.HapticFeedbackConstants.LONG_PRESS else android.view.HapticFeedbackConstants.CLOCK_TICK
                 val performed=webView?.performHapticFeedback(kind)?:false
@@ -433,11 +466,14 @@ class MainActivity : ComponentActivity() {
                 val v = p.optDouble("value", -1.0)
                 runOnUiThread {
                     val lp = window.attributes
-                    if (v >= 0) {
-                        lp.screenBrightness = v.toFloat().coerceIn(0.02f, 1f)
+                    if (p.optBoolean("reset") || !activityForeground || !playerEdgeToEdge) {
+                        restoreSystemBrightness()
+                    } else if (v.isFinite() && v in 0.0..1.0) {
+                        lp.screenBrightness = v.toFloat().coerceIn(0.01f, 1f)
                         window.attributes = lp
                     }
-                    val cur = if (lp.screenBrightness < 0) 0.6 else lp.screenBrightness.toDouble()
+                    val current = window.attributes.screenBrightness
+                    val cur = if (current < 0f) runCatching { android.provider.Settings.System.getInt(contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS, 128).coerceIn(0,255) / 255.0 }.getOrDefault(0.5) else current.toDouble()
                     ok(id, JSONObject().put("value", cur))
                 }
             }
@@ -475,6 +511,7 @@ class MainActivity : ComponentActivity() {
             }
             "device.playerInsets" -> runOnUiThread {
                 playerEdgeToEdge = p.optBoolean("on",false)
+                if(!playerEdgeToEdge)restoreSystemBrightness()
                 window.statusBarColor = android.graphics.Color.TRANSPARENT
                 if (android.os.Build.VERSION.SDK_INT >= 29) window.isStatusBarContrastEnforced = false
                 if (playerEdgeToEdge) WindowInsetsControllerCompat(window,window.decorView).isAppearanceLightStatusBars = false
@@ -492,8 +529,8 @@ class MainActivity : ComponentActivity() {
                 runOnUiThread {
                     val bg = runCatching { android.graphics.Color.parseColor(p.optString("background")) }.getOrElse { if (light) 0xFFF4F5F7.toInt() else 0xFF0E1013.toInt() }
                     lightStatusBars = light
-                    contentFrame?.setBackgroundColor(bg)
-                    exo?.setOpaqueBackground(bg) ?: webView?.setBackgroundColor(bg)
+                    themeBackground = bg
+                    applyPlaybackBackground()
                     WindowInsetsControllerCompat(window, window.decorView).apply {
                         isAppearanceLightStatusBars = light && !playerEdgeToEdge
                         isAppearanceLightNavigationBars = light
@@ -505,6 +542,7 @@ class MainActivity : ComponentActivity() {
                 val on = p.optBoolean("on", false)
                 runOnUiThread {
                     immersivePlayback = on
+                    applyPlaybackBackground()
                     if (android.os.Build.VERSION.SDK_INT >= 28) {
                         val attrs = window.attributes
                         attrs.layoutInDisplayCutoutMode = if (on && android.os.Build.VERSION.SDK_INT >= 30)
@@ -525,8 +563,30 @@ class MainActivity : ComponentActivity() {
                 }
                 ok(id, true)
             }
+            "device.exportLiveSources" -> {
+                ok(id,true);scope.launch { try { val a=p.getJSONArray("ids");val bytes=core.liveSources.zip((0 until a.length()).map{a.getString(it)}.toSet());runOnUiThread { if(pendingModuleZip!=null){emit("liveSourcesExported",JSONObject().put("error","已有导出窗口").toString());return@runOnUiThread};try{pendingModuleZip=bytes;moduleExportEvent="liveSourcesExported";moduleSavePicker.launch("优幕-直播源.zip")}catch(e:Throwable){pendingModuleZip=null;moduleExportEvent="moduleExported";emit("liveSourcesExported",JSONObject().put("error",e.message?:"导出失败").toString())} } }catch(e:Throwable){emit("liveSourcesExported",JSONObject().put("error",e.message?:"导出失败").toString())} }
+            }
             "device.exportModules" -> {
-                ok(id,true);scope.launch { try { val a=p.getJSONArray("ids");val ids=(0 until a.length()).map{a.getString(it)};val bundle=core.modules.exportBundle(ids);val bytes=bundle.bytes;runOnUiThread{try{require(pendingModuleZip==null){"已有导出窗口"};pendingModuleZip=bytes;moduleSavePicker.launch(bundle.fileName)}catch(e:Throwable){pendingModuleZip=null;emit("moduleExported",JSONObject().put("error",e.message?:"导出失败").toString())}} }catch(e:Throwable){emit("moduleExported",JSONObject().put("error",e.message?:"导出失败").toString())} }
+                ok(id,true);scope.launch { try { val a=p.getJSONArray("ids");val ids=(0 until a.length()).map{a.getString(it)};val bundle=core.modules.exportBundle(ids);val bytes=bundle.bytes;runOnUiThread{if(pendingModuleZip!=null){emit("moduleExported",JSONObject().put("error","已有导出窗口").toString());return@runOnUiThread};try{pendingModuleZip=bytes;moduleExportEvent="moduleExported";moduleSavePicker.launch(bundle.fileName)}catch(e:Throwable){pendingModuleZip=null;emit("moduleExported",JSONObject().put("error",e.message?:"导出失败").toString())}} }catch(e:Throwable){emit("moduleExported",JSONObject().put("error",e.message?:"导出失败").toString())} }
+            }
+            "device.selectModuleFolders" -> runOnUiThread {
+                val pending = pendingFolderSelection
+                if (pending == null || pending.first != p.optString("token")) {
+                    resolve(id, JSONObject().put("ok",false).put("error","文件夹选择已失效，请重新选择").toString())
+                } else {
+                    pendingFolderSelection = null
+                    val selected = p.optJSONArray("selected") ?: org.json.JSONArray()
+                    val indices = (0 until selected.length()).map { selected.optInt(it,-1) }.filter { it in pending.second.indices }.distinct()
+                    ok(id,true)
+                    if (p.optBoolean("cancelled") || indices.isEmpty()) emit("moduleImported", JSONObject().put("cancelled",true).toString())
+                    else scope.launch {
+                        val failed=org.json.JSONArray();var n=0
+                        for(i in indices){val f=pending.second[i];try {
+                            core.modules.installFiles(String(moduleBytes(f.manifest,8*1024*1024),Charsets.UTF_8),String(moduleBytes(f.script,8*1024*1024),Charsets.UTF_8));n++
+                        }catch(e:Throwable){failed.put(JSONObject().put("id",f.name).put("error",e.message?:"导入失败"))}}
+                        emit("moduleImported",JSONObject().put("installed",n).put("failed",failed).toString())
+                    }
+                }
             }
             "device.importModuleZips", "device.importModuleFolders" -> {
                 ok(id,true);runOnUiThread { try{if(method.endsWith("Folders"))moduleFolderPicker.launch(null)else moduleZipPicker.launch(arrayOf("application/zip","application/x-zip-compressed","application/octet-stream"))}catch(e:Throwable){emit("moduleImported",JSONObject().put("error",e.message?:"选择失败").toString())} }
@@ -547,7 +607,8 @@ class MainActivity : ComponentActivity() {
                 ok(id, JSONObject().put("pending", true))
             }
             "device.exit" -> {
-                runOnUiThread { finish() }
+                checkpointEnabled=false
+                runOnUiThread { getSharedPreferences("ui-checkpoint", MODE_PRIVATE).edit().clear().apply(); finish() }
                 ok(id, true)
             }
             else -> ok(id, JSONObject().put("unsupported", true))
@@ -564,7 +625,27 @@ class MainActivity : ComponentActivity() {
         super.onPictureInPictureModeChanged(inPip, config)
         emit("pip", JSONObject().put("on", inPip).toString())
     }
+    private fun restoreSystemBrightness() {
+        val attrs = window.attributes
+        if(attrs.screenBrightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) {
+            attrs.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            window.attributes = attrs
+        }
+    }
+    private fun applyPlaybackBackground() {
+        val bg = if(immersivePlayback) android.graphics.Color.BLACK else themeBackground
+        contentFrame?.setBackgroundColor(bg)
+        exo?.setOpaqueBackground(bg) ?: webView?.setBackgroundColor(bg)
+    }
+    override fun onResume() {
+        super.onResume()
+        activityForeground = true
+        restoreSystemBrightness()
+        emit("appResumed", "{}")
+    }
     override fun onPause() {
+        activityForeground = false
+        restoreSystemBrightness()
         emit("appPaused", "{}")
         super.onPause()
     }

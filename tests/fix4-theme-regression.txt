@@ -1,0 +1,9 @@
+PASS windows actual img loads, Android retry modes and original Windows URL preserved
+PASS windows three new preview views render
+PASS windows 15 distinct actual player/menu/dialog style signatures in both dark and light; 15 distinct home SVG paths
+PASS windows real player category buttons activate correct panels for every theme
+PASS android actual img loads, Android retry modes and original Windows URL preserved
+PASS android three new preview views render
+PASS Android themed folder selection returns checked indices
+PASS android 15 distinct actual player/menu/dialog style signatures in both dark and light; 15 distinct home SVG paths
+PASS android real player category buttons activate correct panels for every theme

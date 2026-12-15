@@ -1,0 +1,7 @@
+PASS windows same original descriptor, actual decoded image, placeholder hidden
+PASS windows detail opens declared web URL
+PASS windows All source grouping reranks for each query; source tabs retain IDs
+PASS android same original descriptor, actual decoded image, placeholder hidden
+PASS Android glass/silk/orbit true overlay, fixed nav remains fixed
+PASS android detail opens declared web URL
+PASS android All source grouping reranks for each query; source tabs retain IDs

@@ -1,0 +1,3 @@
+PASS native-first decode callback and privacy-preserving diagnostics
+PASS native loopback descriptor resolution, query preservation, relative URL, recursive loopback rejection and shared Windows-style request headers
+PASS image signature detection, original referer/UA, alternate referer, AVIF transcode callback, HTML rejection, no legacy localhost request (mock Http)

@@ -185,7 +185,7 @@ input{font-family:inherit}
       </div>
       <div class="brand-name">优幕</div>
       <div class="brand-sub">UYouMuPlayer</div>
-      <div class="brand-ver">版本 <b id="verText">1.0.6</b> · Windows 64 位</div>
+      <div class="brand-ver">版本 <b id="verText">1.0.7</b> · Windows 64 位</div>
       <div class="brand-divider"></div>
       <ul class="brand-points">
         <li><i></i>离线安装 · 运行组件全部内置</li>
@@ -262,7 +262,7 @@ input{font-family:inherit}
               </svg>
             </div>
             <h2>安装完成</h2>
-            <p>优幕 <b id="doneVer">1.0.6</b> 已安装到</p>
+            <p>优幕 <b id="doneVer">1.0.7</b> 已安装到</p>
             <div class="path-chip" id="donePath">—</div>
             <label class="check"><input type="checkbox" id="optRun" checked><span class="box"></span>立即启动优幕</label>
           </div>
@@ -346,8 +346,8 @@ input{font-family:inherit}
   window.__onInfo = function (raw) {
     var info;
     try { info = JSON.parse(raw); } catch (e) { return; }
-    el('verText').textContent = info.version || '1.0.6';
-    el('doneVer').textContent = info.version || '1.0.6';
+    el('verText').textContent = info.version || '1.0.7';
+    el('doneVer').textContent = info.version || '1.0.7';
     state.detected = info.detected || [];
     state.fallback = info.fallbackPath || '';
     el('freeText').textContent = (info.freeGb || 0).toFixed(1);

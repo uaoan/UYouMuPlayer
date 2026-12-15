@@ -79,3 +79,11 @@ tasks.register<JavaExec>("downloadMigrationIntegration") {
     classpath = sourceSets["test"].runtimeClasspath
     mainClass.set("com.umovie.core.DownloadMigrationIntegrationKt")
 }
+
+tasks.register<JavaExec>("liveSourceDataIntegration") {
+    group = "verification"
+    description = "Persistent custom live sources and bounded ZIP/JSON round-trip"
+    dependsOn("testClasses")
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("com.umovie.core.LiveSourceDataIntegrationKt")
+}

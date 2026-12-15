@@ -41,6 +41,7 @@ class NativePlayback(private val activity: Activity, private val frame: FrameLay
     private var player: ExoPlayer? = null
     private var generation = 0L
     private var lastError = ""
+    private var recoveringLive = false
     private var equalizer: Equalizer? = null
     private var loudness: LoudnessEnhancer? = null
     private var effectSession = 0
@@ -99,10 +100,12 @@ class NativePlayback(private val activity: Activity, private val frame: FrameLay
         val p = player ?: return
         emit(JSONObject().put("generation", generation).put("position", p.currentPosition / 1000.0)
             .put("duration", if (p.duration == C.TIME_UNSET) 0 else p.duration / 1000.0)
+            .put("live", !p.currentTimeline.isEmpty && p.isCurrentMediaItemLive)
+            .put("timelineKnown", !p.currentTimeline.isEmpty)
             .put("buffered", p.bufferedPosition / 1000.0).put("playing", p.isPlaying)
             .put("paused", !p.playWhenReady).put("state", p.playbackState)
             .put("width", p.videoSize.width).put("height", p.videoSize.height)
-            .put("error", lastError))
+            .put("recovering", recoveringLive).put("error", lastError))
     }
     private fun layout(p: JSONObject) {
         val t = texture ?: return
@@ -126,7 +129,7 @@ class NativePlayback(private val activity: Activity, private val frame: FrameLay
     fun command(p: JSONObject): Any {
         when (p.optString("action")) {
             "open" -> {
-                close(); generation = p.optLong("generation"); lastError = ""
+                close(); generation = p.optLong("generation"); lastError = ""; recoveringLive = false
                 val mode = p.optString("decoder", "software")
                 val selector = MediaCodecSelector { mime, secure, tunneling ->
                     val all = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
@@ -150,10 +153,22 @@ class NativePlayback(private val activity: Activity, private val frame: FrameLay
                 frame.addView(t, 0, FrameLayout.LayoutParams(1,1)); web.setBackgroundColor(Color.TRANSPARENT)
                 layout(p); exo.setVideoTextureView(t)
                 exo.addListener(object : Player.Listener {
-                    override fun onPlaybackStateChanged(state: Int) { if(state==Player.STATE_READY)effectValues?.let{runCatching{effects(it)}};snapshot() }
+                    private var liveKnown=false
+                    private var retries=0
+                    private var lastRetry=0L
+                    override fun onPlaybackStateChanged(state: Int) { if(state==Player.STATE_READY){recoveringLive=false;liveKnown=exo.isCurrentMediaItemLive;effectValues?.let{runCatching{effects(it)}}};snapshot() }
                     override fun onIsPlayingChanged(isPlaying: Boolean) { snapshot() }
                     override fun onVideoSizeChanged(videoSize: VideoSize) { snapshot() }
-                    override fun onPlayerError(error: PlaybackException) { lastError = error.errorCodeName + ": " + (error.message ?: ""); snapshot() }
+                    override fun onPlayerError(error: PlaybackException) {
+                        if(player!==exo)return
+                        val now=android.os.SystemClock.elapsedRealtime()
+                        if(now-lastRetry>60_000)retries=0
+                        val recoverable=error.errorCode in listOf(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW)
+                        if((liveKnown||exo.isCurrentMediaItemLive)&&recoverable&&retries<4){
+                            retries++;lastRetry=now;recoveringLive=true;lastError="";snapshot()
+                            handler.postDelayed({if(player===exo){if(error.errorCode==PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW)exo.seekToDefaultPosition();exo.prepare()}},(retries*1000L).coerceAtMost(4000L))
+                        }else{recoveringLive=false;lastError=error.errorCodeName+": "+(error.message?:"");snapshot()}
+                    }
                 })
                 val item = MediaItem.Builder().setUri(p.getString("url"))
                 if (p.optBoolean("hls")) item.setMimeType(MimeTypes.APPLICATION_M3U8)
@@ -184,7 +199,7 @@ class NativePlayback(private val activity: Activity, private val frame: FrameLay
         return true
     }
     fun close() {
-        handler.removeCallbacks(ticker); releaseAudioEffects(); effectValues=null; val old = player; player = null; old?.release()
+        handler.removeCallbacks(ticker); recoveringLive=false; releaseAudioEffects(); effectValues=null; val old = player; player = null; old?.release()
         texture?.let { frame.removeView(it) }; texture = null; web.setBackgroundColor(opaqueBackground)
     }
 }

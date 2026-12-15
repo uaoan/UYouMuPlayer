@@ -1,4 +1,4 @@
-# iOS / iPadOS · 优幕 1.0.6（开发预览）
+# iOS / iPadOS · 优幕 1.0.7（开发预览）
 
 打开 `YouMu.xcodeproj`，选择 `YouMuIOS` scheme，使用 iOS 16+ 模拟器或签名后的真机。依赖 ZIPFoundation（SPM），共享 UI 在构建时复制。Swift 原生入口：`Sources/AppDelegate.swift`；原生业务接口：`NativeCore.swift`；规则执行：`RuleEngine.swift`；媒体与静态资源 HTTP 服务：`LocalHTTP.swift`。
 

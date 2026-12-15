@@ -11,7 +11,7 @@ import java.util.concurrent.TimeUnit
 
 /** Only explicit user-data exports; no account tokens, source rules or settings. */
 object AppTransfer {
-    const val VERSION = "1.0.6"
+    const val VERSION = "1.0.7"
     const val CONFIG_URL = "https://pub-eb04bc07615c478999ef6ea4cc366e3b.r2.dev/json/%E4%BC%98%E5%B9%95/app.json"
     const val MAX_BACKUP = 8 * 1024 * 1024
     const val MAX_UPDATE = 1024L * 1024 * 1024
@@ -49,12 +49,13 @@ class RemoteAppConfig(private val store:Store, private val platform:String) {
         val newer=runCatching{AppTransfer.compareVersions(update.optString("version"),AppTransfer.VERSION)>0}.getOrDefault(false)
         val url=update.optString(if(platform=="android") "androidUrl" else "windowsUrl")
         val valid=url.toHttpUrlOrNull()?.let{it.isHttps&&it.username.isEmpty()&&it.password.isEmpty()}==true
-        val result=JSONObject().put("notice",notice).put("update",update).put("newer",newer&&valid).put("url",if(valid)url else "").put("direct",AppTransfer.isDirect(url,platform)).put("currentVersion",AppTransfer.VERSION)
+        val result=JSONObject().put("notice",notice).put("update",update).put("newer",newer&&valid).put("url",if(valid)url else "").put("direct",platform!="android"&&AppTransfer.isDirect(url,platform)).put("currentVersion",AppTransfer.VERSION)
         latest=result
         return result
     }
     /** Download only the platform-specific URL returned by the pinned configuration. */
     fun download(progress:(Long,Long)->Unit):File {
+        require(platform!="android"){"安卓更新请通过发布渠道下载签名 APK"}
         val config=latest?:error("请先检查更新")
         require(config.optBoolean("newer")&&config.optBoolean("direct")){"此版本没有对应的安装包直链"}
         val url=config.getString("url");val update=config.getJSONObject("update")

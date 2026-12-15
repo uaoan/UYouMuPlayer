@@ -1,4 +1,4 @@
-# macOS · 优幕 1.0.6（开发预览）
+# macOS · 优幕 1.0.7（开发预览）
 
 先在 Mac 安装 JDK 17、Gradle 8.x、Xcode，执行 `bash build-backend.sh`；打开 `YouMu.xcodeproj`，选择 `YouMuMacOS` scheme。Swift AppKit 宿主通过私有 JSON 进程桥调用 `backend/` 编译的原有 Kotlin 核心，不使用 Windows SWT。构建会复制共享 UI 和后台运行时。需针对当前 CPU 架构构建，分发前完成签名及公证。
 

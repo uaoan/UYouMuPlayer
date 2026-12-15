@@ -23,7 +23,7 @@ var Bridge = {
   call: function (method, params) {
     return new Promise(function (resolve, reject) {
       var id = ++Bridge.seq;
-      var timer = setTimeout(function () { delete Bridge.cbs[id]; reject(new Error("请求超时，请重试")); }, /^(app\.info|settings\.all)$/.test(method) ? 12000 : method === "device.chooseDownloadFolder" ? 600000 : /^logvar\./.test(method) ? 150000 : 90000);
+      var timer = setTimeout(function () { delete Bridge.cbs[id]; reject(new Error("请求超时，请重试")); }, /^(app\.info|settings\.all)$/.test(method) ? 12000 : /^(device\.chooseDownloadFolder|kernels\.install)$/.test(method) ? 600000 : /^logvar\./.test(method) ? 150000 : 90000);
       Bridge.cbs[id] = function (res) {
         clearTimeout(timer);
         if (res && res.ok) resolve(res.data);
@@ -72,6 +72,7 @@ var Settings = {
   },
   set: function (key, value) {
     this.data[key] = value;
+    if(key==="gestureHudOpacity")applyGestureOpacity();
     call("settings.set", { key: key, value: value }).catch(function () {});
     if(window.WatchTogether)WatchTogether.setting(key,value);
   }
@@ -89,20 +90,30 @@ var APPEARANCES=[
  {id:"paper",name:"书影 · Paper",desc:"纸张与墨色 · 编辑式横排图文"},
  {id:"noir",name:"午夜 · Noir",desc:"深红剧院 · 大海报与聚焦式导航"},
  {id:"retro",name:"像素 · Retro",desc:"青橙复古 · 窄卡片、硬边与刻度"},
- {id:"tide",name:"潮汐 · Tide",desc:"海盐青 · 留白式卡片与侧栏"}
+ {id:"tide",name:"潮汐 · Tide",desc:"海盐青 · 留白式卡片与侧栏"},
+ {id:"silk",name:"轻绒 · Silk",desc:"柔润分组 · 大标题与浮岛式导航"},
+ {id:"orbit",name:"环屿 · Orbit",desc:"模块化卡片 · 圆角磁贴与图标停靠栏"},
+ {id:"prism",name:"棱镜 · Prism",desc:"冷调几何 · 斜切按钮与线性导航"},
+ {id:"canvas",name:"漫绘 · Canvas",desc:"明快双拼 · 手账卡片与阶梯导航"},
+ {id:"zenith",name:"星幕 · Zenith",desc:"沉浸深空 · 横幅视图与轨道导航"}
 ];
 function gridLayoutConfig(page){var raw=Settings.get("gridLayout:"+page,{})||{},out={};[["columns",0,16],["width",0,420],["height",0,600],["font",0,28],["lines",0,5]].forEach(function(x){var n=Math.round(Number(raw[x[0]])||0);out[x[0]]=Math.min(x[2],Math.max(x[1],n));});out.mode=raw.mode==="list"?"list":"grid";out.align=["left","center","right"].includes(raw.align)?raw.align:"auto";return out;}
 function applyGridLayout(root,page,config){if(!root||!["home","category","search"].includes(page))return;var c=config||gridLayoutConfig(page);root.dataset.gridCustom=(c.mode==="list"||[c.columns,c.width,c.height,c.font,c.lines].some(Boolean))?"yes":"no";root.dataset.gridGeometry=(c.mode!=="list"&&(c.columns||c.width||c.height))?"yes":"no";Object.keys(c).forEach(function(k){root.dataset["grid"+k[0].toUpperCase()+k.slice(1)]=String(c[k]);root.style.setProperty("--grid-"+k,c[k]+(["width","height","font"].includes(k)?"px":""));});if(root.__checkPagination)root.__checkPagination();}
+function applyGestureOpacity(){var v=Number(Settings.get("gestureHudOpacity",72));if(!Number.isFinite(v))v=72;document.documentElement.style.setProperty("--gesture-hud-opacity",String(Math.max(15,Math.min(100,v))/100));}
 function applyTheme() {
-  var t = Settings.get("theme", "dark");
+  applyGestureOpacity();
+  var t = Settings.get("theme", "system");
   if (t === "system" && window.matchMedia) {
     t = window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
   }
   document.body.classList.toggle("light", t === "light");
+  var design=Settings.get("appearance","studio");document.body.dataset.design=APPEARANCES.some(function(a){return a.id===design;})?design:"studio";
   APPEARANCES.filter(function(a){return a.id!=="classic";}).map(function(a){return a.id;}).forEach(function(n){document.body.classList.toggle("appearance-"+n,Settings.get("appearance","studio")===n);});
   if (App.ready && window.saveHomeSnapshot)saveHomeSnapshot();
   if (App.ready && !isDesktop()) call("device.systemBars",{light:t==="light",background:getComputedStyle(document.body).getPropertyValue("--bg").trim()}).catch(function(){});
 }
+
+if(window.matchMedia){var systemThemeQuery=window.matchMedia("(prefers-color-scheme: light)");var onSystemThemeChange=function(){if(Settings.get("theme","system")==="system")applyTheme();};if(systemThemeQuery.addEventListener)systemThemeQuery.addEventListener("change",onSystemThemeChange);else if(systemThemeQuery.addListener)systemThemeQuery.addListener(onSystemThemeChange);}
 
 /* ---------- helpers ---------- */
 function esc(s) {
@@ -111,6 +122,7 @@ function esc(s) {
   });
 }
 function fmtTime(sec) {
+  if(!Number.isFinite(Number(sec)))return "--:--";
   sec = Math.max(0, Math.floor(sec || 0));
   var h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
   function p(n) { return n < 10 ? "0" + n : "" + n; }
@@ -137,18 +149,40 @@ function normalizeImage(url, ref) {
   if (url.indexOf("//") === 0) url = "https:" + url;
   try { var u = /^https?:\/\//i.test(url) ? new URL(url) : new URL(url, ref || undefined); return /^https?:$/.test(u.protocol) ? u.href : ""; } catch (_) { return ""; }
 }
-function px(url, ref, noRef) {
-  url = normalizeImage(url, ref);
+function rawImageProxy(url, ref, noRef, compat) {
   if (!url || /^data:image\//i.test(url) || !App.proxyBase || url.indexOf(App.proxyBase + "/") === 0) return url;
   if (!ref && !noRef) { try { ref = /doubanio\.com/.test(url) ? "https://movie.douban.com/" : new URL(url).origin + "/"; } catch (_) {} }
   var out = App.proxyBase + "/p?t=" + encodeURIComponent(App.info.proxyToken || "") + "&img=1&u=" + b64url(url);
   if (ref && !noRef) out += "&r=" + b64url(ref);
+  if(compat && App.platform==="android")out += "&posterCompat="+compat;
   return out;
 }
+// Preserve the original relay URL and its referer. Never discard a working relay.
+function imageCandidates(url, ref, noRef) {
+  url=normalizeImage(url,ref);if(!url)return [];
+  var original=rawImageProxy(url,ref,noRef),choices=[original];
+  try {var relay=new URL(url);if(["127.0.0.1","localhost"].includes(relay.hostname)&&relay.port==="7788"&&relay.pathname==="/img"){
+    var r=relay.searchParams.get("r")||ref,u=normalizeImage(relay.searchParams.get("u"),r);
+    if(u&&/^https?:/.test(u)&&!["localhost","127.0.0.1","[::1]"].includes(new URL(u).hostname)){
+      var direct=rawImageProxy(u,r,false),without=rawImageProxy(u,"",true);
+      var relayWithout=rawImageProxy(url,"",true);
+      if(App.platform==="android" && App.proxyBase){
+        // Windows' direct fallback is the normal proxy path, not the strict Android decoder.
+        // A legacy loopback relay is local to its own machine; never assume it is running on Android.
+        choices=[rawImageProxy(u,r,false,2)+"&nativePoster=1",direct,without];
+      }else choices=App.platform==="windows"?[original,relayWithout,direct,without]:[direct,original,relayWithout,without];
+    }
+  }else {choices.push(rawImageProxy(url,"",true));if(App.platform==="android"&&App.proxyBase&&!/^data:|^blob:/i.test(url)&&url.indexOf(App.proxyBase+"/")!==0)choices.unshift(rawImageProxy(url,ref,false,2)+"&nativePoster=1");}}catch(_){}
+  return Array.from(new Set(choices.filter(Boolean)));
+}
+function px(url,ref,noRef){return imageCandidates(url,ref,noRef)[0]||"";}
+function imageRetryAttr(url,ref){return esc(JSON.stringify(imageCandidates(url,ref).slice(1)));}
+function imageLoaded(img){if(!img.naturalWidth)return;img.style.display="";var placeholder=img.parentElement&&img.parentElement.querySelector(".no-cover");if(placeholder)placeholder.hidden=true;}
 function imageFailed(img) {
-  var retry = img.getAttribute("data-retry");
-  if (retry) { img.removeAttribute("data-retry"); img.src = retry; }
-  else img.style.display = "none";
+  var retry=img.getAttribute("data-retry"),queue=[];
+  if(retry){try{queue=JSON.parse(retry);if(!Array.isArray(queue))queue=[retry];}catch(_){queue=[retry];}}
+  var next=queue.shift();if(next){img.setAttribute("data-retry",JSON.stringify(queue));img.style.display="";img.src=next;}
+  else {img.removeAttribute("data-retry");img.style.display="none";var placeholder=img.parentElement&&img.parentElement.querySelector(".no-cover");if(placeholder)placeholder.hidden=false;}
 }
 function debounce(fn, ms) {
   var t = null;
@@ -168,62 +202,62 @@ function wideScreen() { return window.innerWidth >= 860; }
 
 /* ---------- icons ---------- */
 var ICONS = {
-  download: "M5 20h14v-2H5v2zm14-11h-4V3H9v6H5l7 7 7-7z",
-  copy: "M16 1H4a2 2 0 0 0-2 2v14h2V3h12V1zm4 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H8V7h12v14z",
-  home: "M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z",
-  history: "M13 3a9 9 0 0 0-9 9H1l3.9 3.9L8.9 12H6a7 7 0 1 1 7 7c-1.9 0-3.6-.8-4.9-2l-1.4 1.4A9 9 0 1 0 13 3zm-1 5v5l4.3 2.5.7-1.2-3.5-2V8z",
-  heart: "M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z",
-  heartO: "M16.5 3c-1.74 0-3.41.81-4.5 2.09C10.91 3.81 9.24 3 7.5 3 4.42 3 2 5.42 2 8.5c0 3.78 3.4 6.86 8.55 11.54L12 21.35l1.45-1.32C18.6 15.36 22 12.28 22 8.5 22 5.42 19.58 3 16.5 3zm-4.4 15.55l-.1.1-.1-.1C7.14 14.24 4 11.39 4 8.5 4 6.5 5.5 5 7.5 5c1.54 0 3.04.99 3.57 2.36h1.87C13.46 5.99 14.96 5 16.5 5c2 0 3.5 1.5 3.5 3.5 0 2.89-3.14 5.74-7.9 10.05z",
-  settings: "M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.488.488 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z",
-  search: "M21 21l-5.2-5.2M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0z",
-  back: "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z",
-  play: "M8 5v14l11-7z",
-  pause: "M6 19h4V5H6v14zm8-14v14h4V5h-4z",
-  next: "M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z",
-  people: "M16 11c1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3 1.34 3 3 3zM8 11c1.66 0 3-1.34 3-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5C15 14.17 10.33 13 8 13zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z",
-  monitor: "M21 3H3c-1.1 0-2 .9-2 2v13h2V5h18v13h2V5c0-1.1-.9-2-2-2zM3 20h18v2H3zm6-4h6v2H9z",
-  fullscreen: "M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z",
-  fsExit: "M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z",
-  list: "M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z",
-  aspect: "M19 12h-2v3h-3v2h5v-5zM7 9h3V7H5v5h2V9zm14-6H3a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h18a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zm0 16H3V5h18v14z",
-  timer: "M15 1H9v2h6V1zm-4 13h2V8h-2v6zm8.03-6.61l1.42-1.42c-.43-.51-.9-.99-1.41-1.41l-1.42 1.42A8.962 8.962 0 0 0 12 4a9 9 0 1 0 9 9c0-2.12-.74-4.07-1.97-5.61zM12 20a7 7 0 1 1 0-14 7 7 0 0 1 0 14z",
-  danmaku: "M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zm-9 9H6V9h5v2zm7 0h-5V9h5v2zm0-4H6V5h12v2z",
-  more: "M12 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4zm0 2a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm0 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4z",
-  close: "M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z",
-  chevDown: "M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6z",
-  chevRight: "M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z",
-  plus: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z",
-  edit: "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a.996.996 0 0 0 0-1.41l-2.34-2.34a.996.996 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z",
-  trash: "M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z",
-  check: "M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z",
-  refresh: "M17.65 6.35A7.958 7.958 0 0 0 12 4a8 8 0 1 0 7.73 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z",
-  grid: "M4 11h5V5H4v6zm0 7h5v-6H4v6zm6 0h5v-6h-5v6zm6 0h5v-6h-5v6zm-6-7h5V5h-5v6zm6-6v6h5V5h-5z",
-  film: "M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V4h-4z",
-  volume: "M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z",
-  brightness: "M20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12 20 8.69zM12 18a6 6 0 1 1 0-12 6 6 0 0 1 0 12zm0-10a4 4 0 1 0 0 8 4 4 0 0 0 0-8z",
-  lock: "M18 8h-1V6a5 5 0 0 0-10 0v2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10a2 2 0 0 0-2-2zm-6 9a2 2 0 1 1 0-4 2 2 0 0 1 0 4zm3.1-9H8.9V6a3.1 3.1 0 0 1 6.2 0v2z",
-  unlock: "M12 17a2 2 0 1 0 0-4 2 2 0 0 0 0 4zm6-9h-1V6a5 5 0 0 0-10 0h1.9a3.1 3.1 0 0 1 6.2 0v2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10a2 2 0 0 0-2-2z",
-  up: "M7.41 15.41L12 10.83l4.59 4.58L18 14l-6-6-6 6z",
-  down: "M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6z",
-  alert: "M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z",
-  update: "M21 10.12h-6.78l2.74-2.82c-2.73-2.7-7.15-2.8-9.88-.1a6.875 6.875 0 0 0 0 9.79 7.02 7.02 0 0 0 9.88 0C18.32 15.65 19 14.08 19 12.1h2c0 1.98-.88 4.55-2.64 6.29-3.51 3.48-9.21 3.48-12.72 0-3.5-3.47-3.53-9.11-.02-12.58a8.987 8.987 0 0 1 12.65 0L21 3v7.12z",
-  folder: "M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z",
-  link: "M3.9 12a3.1 3.1 0 0 1 3.1-3.1h4V7H7a5 5 0 0 0 0 10h4v-1.9H7A3.1 3.1 0 0 1 3.9 12zM8 13h8v-2H8v2zm9-6h-4v1.9h4a3.1 3.1 0 0 1 0 6.2h-4V17h4a5 5 0 0 0 0-10z",
-  sort: "M3 18h6v-2H3v2zM3 6v2h18V6H3zm0 7h12v-2H3v2z",
-  speed: "M20.38 8.57l-1.23 1.85a8 8 0 0 1-.22 7.58H5.07A8 8 0 0 1 15.58 6.85l1.85-1.23A10 10 0 0 0 3.35 19a2 2 0 0 0 1.72 1h13.85a2 2 0 0 0 1.74-1 10 10 0 0 0-.27-10.44zm-9.79 6.84a2 2 0 0 0 2.83 0l5.66-8.49-8.49 5.66a2 2 0 0 0 0 2.83z",
-  tv: "M21 3H3a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5v2h8v-2h5a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zm0 14H3V5h18v12z",
-  info: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z",
-  tune: "M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z",
-  spark: "M19 9l1.25-2.75L23 5l-2.75-1.25L19 1l-1.25 2.75L15 5l2.75 1.25L19 9zm-7.5.5L9 4 6.5 9.5 1 12l5.5 2.5L9 20l2.5-5.5L17 12l-5.5-2.5z",
-  cpu: "M15 9H9v6h6V9zm-2 4h-2v-2h2v2zm8-2V9h-2V7a2 2 0 0 0-2-2h-2V3h-2v2h-2V3H9v2H7a2 2 0 0 0-2 2v2H3v2h2v2H3v2h2v2a2 2 0 0 0 2 2h2v2h2v-2h2v2h2v-2h2a2 2 0 0 0 2-2v-2h2v-2h-2v-2h2zm-4 6H7V7h10v10z",
-  drag: "M11 18c0 1.1-.9 2-2 2s-2-.9-2-2 .9-2 2-2 2 .9 2 2zm-2-8c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0-6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm6 4c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z",
-  skip: "M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z",
-  rotate: "M16.48 2.52c3.27 1.55 5.61 4.72 5.97 8.48h1.5C23.44 4.84 18.29 0 12 0l-.66.03 3.81 3.81 1.33-1.32zm-6.25-.77c-.59-.59-1.54-.59-2.12 0L1.75 8.11c-.59.59-.59 1.54 0 2.12l12.02 12.02c.59.59 1.54.59 2.12 0l6.36-6.36c.59-.59.59-1.54 0-2.12L10.23 1.75zm4.6 19.44L2.81 9.17l6.36-6.36 12.02 12.02-6.36 6.36zm-7.31.29C4.25 19.94 1.91 16.76 1.55 13H.05C.56 19.16 5.71 24 12 24l.66-.03-3.81-3.81-1.33 1.32z"
+  "download": "M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4",
+  "copy": "M8 8h12v13H8zM16 8V3H3v13h5",
+  "home": "M3 11 12 3l9 8M5 10v11h5v-7h4v7h5V10",
+  "history": "M4 8a9 9 0 1 1-1 8M3 3v6h6m3-3v6l4 2",
+  "heart": "M12 20 4 12C-1 5 8 1 12 7c4-6 13-2 8 5z",
+  "heartO": "M12 20 4 12C-1 5 8 1 12 7c4-6 13-2 8 5z",
+  "settings": "M9 3h6l1 3 3 1 2 5-2 5-3 1-1 3H9l-1-3-3-1-2-5 2-5 3-1zM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z",
+  "search": "M15.8 15.8 21 21M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0z",
+  "back": "M20 12H4m7-7-7 7 7 7",
+  "play": "M8 4 20 12 8 20z",
+  "pause": "M8 5v14m8-14v14",
+  "next": "M5 5 15 12 5 19zM19 5v14",
+  "people": "M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm-7 10v-2c0-7 14-7 14 0v2zM16 4a3.5 3.5 0 0 1 0 7m2 3c3 0 4 2 4 5v2",
+  "monitor": "M3 4h18v13H3zM12 17v4m-5 0h10",
+  "fullscreen": "M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6",
+  "fsExit": "M3 9h6V3m6 0v6h6m0 6h-6v6m-6 0v-6H3",
+  "list": "M8 5h13M8 12h13M8 19h13M3 5h1m-1 7h1m-1 7h1",
+  "aspect": "M2 5h20v14H2zM5 11V8h4m6 8h4v-3",
+  "timer": "M9 2h6m-3 4v6l3 2M19 5l2 2M21 14a9 9 0 1 1-18 0 9 9 0 0 1 18 0z",
+  "danmaku": "M3 4h18v13H9l-6 4zM6 8h8m-4 4h8",
+  "more": "M5 12h.1m6.9 0h.1m6.9 0h.1",
+  "close": "M5 5l14 14M19 5 5 19",
+  "chevDown": "M5 9l7 7 7-7",
+  "chevRight": "M9 5l7 7-7 7",
+  "plus": "M12 4v16M4 12h16",
+  "edit": "M4 15 16 3l5 5L9 20l-6 1zM13 6l5 5",
+  "trash": "M4 6h16M9 6V3h6v3m3 0-1 15H7L6 6m4 4v7m4-7v7",
+  "check": "M4 12l5 5L20 6",
+  "refresh": "M20 9a8 8 0 1 0 0 7M20 3v6h-6",
+  "grid": "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+  "film": "M3 4h18v16H3zM7 4v16m10-16v16M3 9h4m-4 6h4m10-6h4m-4 6h4",
+  "volume": "M3 9h4l5-5v16l-5-5H3zM15 8q5 4 0 8m3-11q8 7 0 14",
+  "brightness": "M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2",
+  "lock": "M5 10h14v11H5zM8 10V6a4 4 0 0 1 8 0v4m-4 4v3",
+  "unlock": "M5 10h14v11H5zM8 10V6a4 4 0 0 1 8 0m-4 8v3",
+  "up": "M5 15l7-7 7 7",
+  "down": "M5 9l7 7 7-7",
+  "alert": "M12 3 22 21H2zM12 9v5m0 3h.1",
+  "update": "M20 8a8 8 0 0 0-14-3M20 3v5h-5M4 16a8 8 0 0 0 14 3M4 21v-5h5",
+  "folder": "M3 5h7l2 3h9v12H3z",
+  "link": "M10 8H7a4 4 0 0 0 0 8h3m4-8h3a4 4 0 0 1 0 8h-3m-6-4h8",
+  "sort": "M3 5h18M3 12h13M3 19h8",
+  "speed": "M3 18a10 10 0 1 1 18 0zM12 14l5-6",
+  "tv": "M3 6h18v13H3zM8 2l4 4 4-4m-6 16 7-5-7-4z",
+  "info": "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0zM12 11v6m0-10h.1",
+  "tune": "M3 6h18M3 12h18M3 18h18M8 3v6m8 0v6m-5 0v6",
+  "spark": "M12 2l3 7 7 3-7 3-3 7-3-7-7-3 7-3z",
+  "cpu": "M6 6h12v12H6zM9 9h6v6H9zM9 2v4m6-4v4M9 18v4m6-4v4M2 9h4m-4 6h4m12-6h4m-4 6h4",
+  "drag": "M9 5h.1m5.9 0h.1M9 12h.1m5.9 0h.1M9 19h.1m5.9 0h.1",
+  "skip": "M5 5 15 12 5 19zM19 5v14",
+  "external": "M13 4h7v7m0-7-10 10M10 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-5",
+  "rotate": "M7 4h8l5 5v8H7zM3 13V7m0 0 3 3M3 7 6 4m14 13-3 3m3-3-3-3"
 };
 function icon(name, cls) {
-  var d = ICONS[name] || ICONS.info;
-  if(name==="search")return '<svg data-icon="search" class="'+(cls||"")+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="'+d+'"/></svg>';
-  return '<svg data-icon="' + esc(name) + '" class="' + (cls || "") + '" viewBox="0 0 24 24" fill="currentColor"><path d="' + d + '"/></svg>';
+  var aliases={add:"plus",chevUp:"up",menu:"list",chevLeft:"back"};var d=ICONS[name]||ICONS[aliases[name]]||ICONS.info;
+  return '<svg data-icon="'+esc(name)+'" class="'+esc(cls||'')+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path class="glyph" d="'+d+'"'+(name==="heart"||name==="play"?' fill="currentColor"':'')+'/></svg>';
 }
 
 /* ---------- toast ---------- */
@@ -309,7 +343,7 @@ function sheet(opts) {
   var body = box.querySelector(".sheet-body");
   if (typeof opts.body === "string") body.innerHTML = opts.body;
   else if (opts.body) body.appendChild(opts.body);
-  var overlayLevel=Array.from(root.querySelectorAll(".sheet,.sheet-mask")).reduce(function(level,node){return Math.max(level,(Number(node.style.zIndex)||200)+1);},200);
+  var overlayLevel=Array.from(root.querySelectorAll(".sheet,.sheet-mask")).reduce(function(level,node){return Math.max(level,(Number(node.style.zIndex)||200)+1);},opts.remote?10002:200);
   mask.style.zIndex=overlayLevel;box.style.zIndex=overlayLevel+1;
   root.appendChild(mask);
   root.appendChild(box);
@@ -377,6 +411,16 @@ document.addEventListener("pointerdown", function (e) {
   setTimeout(function () { r.remove(); }, 550);
 }, true);
 
+/* ---------- Android task checkpoint (origin-independent: local proxy port can change) ---------- */
+var UiCheckpoint={
+  pages:["home","category","live","library","history","favorites","settings","sources","liveSources","downloads","search","detail","playback"],timer:0,
+  read:function(){try{var b=nativeBridge();if(App.platform!=="android"||!b||typeof b.readUiCheckpoint!=="function")return null;var v=JSON.parse(b.readUiCheckpoint()||"null");return v&&v.version===1&&Array.isArray(v.stack)?v:null;}catch(_){return null;}},
+  save:function(){if(!App.ready||App.platform!=="android"||!Router.current)return;try{var b=nativeBridge();if(!b||typeof b.writeUiCheckpoint!=="function")return;var entries=[];for(var i=0;i<Router.stack.length;i++){var e=Router.stack[i];if(this.pages.indexOf(e.page)<0)break;var root=e.root,params=e.params||{};if(root&&root.__checkpoint)params=Object.assign({},params,root.__checkpoint());entries.push({page:e.page,params:params,scroll:Math.max(0,Math.round(root?(root.__restoreScrollTarget||root.scrollTop):e.scroll||0))});}if(!entries.length)return;var raw=JSON.stringify({version:1,stack:entries.slice(-8)});if(raw.length<=32768)b.writeUiCheckpoint(raw);}catch(_){}},
+  later:function(){clearTimeout(this.timer);this.timer=setTimeout(function(){UiCheckpoint.save();},250);},
+  restore:function(){var v=this.read();if(!v)return false;var stack=v.stack.filter(function(e){return e&&UiCheckpoint.pages.indexOf(e.page)>=0&&Pages[e.page];}).map(function(e){return {page:e.page,params:e.params&&typeof e.params==="object"?e.params:{},scroll:Math.max(0,Math.min(1000000,Number(e.scroll)||0)),checkpointRestore:true};});if(!stack.length)return false;Router.stack=stack;Router.render(stack[stack.length-1],false);return true;}
+};
+Events.on("appPaused",function(){UiCheckpoint.save();});
+document.addEventListener("visibilitychange",function(){if(document.hidden)UiCheckpoint.save();});
 /* ---------- router ---------- */
 var Pages = {};
 var Router = {
@@ -403,6 +447,7 @@ var Router = {
       renderNav(entry.page);
       return true;
     }
+    if(!isDesktop() && this.current && this.current.page==="live"){this.reset("category");return true;}
     if(!isDesktop() && this.current && this.current.page!=="home" && NAV.some(function(n){return n.id===Router.current.page;})){switchMainTab("home",true);return true;}
     return false;
   },
@@ -410,7 +455,7 @@ var Router = {
     var previous = this.current;
     var exit = !forward && previous && previous!==entry && previous.root && !isDesktop() ? captureRouteExit(previous.root) : null;
     clearBackPreview();
-    if (previous && previous.root && previous!==entry) { previous.scroll = previous.root.scrollTop; if(previous.root.__suspend)previous.root.__suspend(); }
+    if (previous && previous.root && previous!==entry) { previous.scroll = previous.root.__restoreScrollTarget||previous.root.scrollTop; if(previous.root.__suspend)previous.root.__suspend(); }
     this.current = entry;
     // Each page owns a distinct DOM root. Late network responses cannot erase another page.
     if (entry.page !== "player" && window.Player && Player.active) Player.destroy();
@@ -436,7 +481,7 @@ var Router = {
     }
     root.style.width = ""; root.style.height = "";
     if (cached && entry.page!=="downloads") { root.scrollTop = entry.scroll || 0; requestAnimationFrame(function () { if (Router.current===entry) { root.scrollTop = entry.scroll || 0; if(root.__syncTop)root.__syncTop(); } }); }
-    var navPages = { home: 1, category:1, library:1, history: 1, favorites: 1, settings: 1 };
+    var navPages = { home: 1, category:1, library:1, history: 1, favorites: 1, settings: 1, live: 1 };
     document.body.classList.toggle("player-open", entry.page === "player");
     if(!isDesktop() && App.ready)call("device.playerInsets",{on:entry.page==="player"}).then(function(v){if(Router.current===entry)document.documentElement.style.setProperty("--player-status",(Number(v&&v.top)||0)+"px");}).catch(function(){});
     document.body.classList.toggle("android-subpage", !isDesktop() && !navPages[entry.page]);
@@ -453,6 +498,10 @@ var Router = {
     if(root.__checkPagination)root.__checkPagination();
     reportLayout(root, entry.page);
     if(window.WatchTogether)WatchTogether.route(entry);
+    if(!isDesktop()&&App.ready){
+      if(entry.checkpointRestore){entry.checkpointRestore=false;var target=entry.scroll||0;if(target){var until=Date.now()+7000,stopped=false;root.__restoreScrollTarget=target;function stop(){stopped=true;root.__restoreScrollTarget=0;UiCheckpoint.save();}root.addEventListener("touchstart",stop,{once:true,passive:true});(function restoreScroll(){if(stopped||Router.current!==entry)return;root.scrollTop=target;if(root.scrollTop<target-2&&Date.now()<until)setTimeout(restoreScroll,100);else {root.__restoreScrollTarget=0;UiCheckpoint.save();}})();}}
+      if(!root.__checkpointBound){root.__checkpointBound=true;root.addEventListener("scroll",function(){UiCheckpoint.later();},{passive:true});}UiCheckpoint.save();
+    }
   }
 };
 function handleBack() {
@@ -488,7 +537,7 @@ function animateRouteExit(exit,root){if(!root.parentNode)return;var n=exit.node;
 function animateLocalBack(root){if(!motionAllowed()||!root.animate||backPreview)return;root.animate([{opacity:.8,transform:"translateX(3%)"},{opacity:1,transform:"none"}],{duration:180,easing:"ease-out"});}
 
 function installScrollTop(root,page){
-  if(!/^(home|category|library|history|favorites|sources|downloads|search)$/.test(page))return;
+  if(!/^(home|category|library|history|favorites|sources|liveSources|live|downloads|search)$/.test(page))return;
   var button=document.getElementById("back-to-top");if(!button){button=el('<button id="back-to-top" class="back-to-top" aria-label="回到顶部" title="回到顶部" hidden>'+icon("up")+'</button>');document.body.appendChild(button);}
   function scroller(){if(page==="library")return root.querySelector('.library-merged-content[aria-hidden="false"]')||root;if(page!=="search")return root;var pane=root.querySelector('.search-result-pane[aria-hidden="false"]');return root.querySelector('.search-track.results-on')&&pane?pane:root.querySelector('.search-history-pane')||root;}
   function sync(){if(!root.isConnected||Router.current.root!==root)return;button.hidden=scroller().scrollTop<=1;}
@@ -497,6 +546,7 @@ function installScrollTop(root,page){
 }
 document.addEventListener("keydown", function (e) {
   if (Player.active && Player.handleKey && Player.handleKey(e)) return;
+  if(isDesktop()&&Router.current&&Router.current.root.__refresh&&(e.key==="F5"||(e.ctrlKey&&e.key.toLowerCase()==="r"))&&!e.repeat){e.preventDefault();Router.current.root.__refresh();return;}
   if ((isDesktop()?Shortcut.matches("return",Shortcut.code(e)):e.key === "Escape") && !e.defaultPrevented) { e.preventDefault(); if(!e.repeat)handleBack(); }
 });
 
@@ -506,6 +556,16 @@ function globalMouseReturn(e){if(!isDesktop()||e.pointerType==="touch"||document
 window.nativeMouseSide=function(button,ctrl,alt,shift){var zone=document.querySelector(".shortcut-capture");var e=new MouseEvent("mousedown",{button:button,ctrlKey:ctrl,altKey:alt,shiftKey:shift,bubbles:true,cancelable:true});if(zone)zone.dispatchEvent(e);else if(Date.now()-(window.lastShortcutCapture||0)>300)document.dispatchEvent(e);};
 ["pointerdown","mousedown","auxclick"].forEach(function(type){document.addEventListener(type,globalMouseReturn,true);});
 Events.on("moduleExported",function(r){if(r.error)toast(r.error);else if(r.ok)toast("视频源 ZIP 已导出");});
+// The system only picks the directory; the in-app module selection is themed and custom drawn.
+Events.on("moduleFolderSelection",function(r){
+  if(!r||!r.token||!Array.isArray(r.folders))return;
+  var done=false,body=el('<div class="folder-select-panel"><p class="hint">选择要导入的视频源文件夹</p><div class="folder-select-list"></div><div class="folder-select-actions"><button class="btn" data-a="all">全选 / 取消全选</button><button class="btn btn-primary" data-a="import">导入所选</button></div></div>');
+  var list=body.querySelector('.folder-select-list');r.folders.forEach(function(name,i){var row=el('<label class="folder-select-option"><input type="checkbox" checked><span>'+icon('folder')+'<span></span></span></label>');row.querySelector('input').value=String(i);row.querySelector('span span').textContent=String(name);list.appendChild(row);});
+  function finish(cancel){if(done)return;done=true;var selected=Array.from(list.querySelectorAll('input:checked')).map(function(n){return Number(n.value);});call('device.selectModuleFolders',{token:r.token,cancelled:cancel,selected:cancel?[]:selected}).catch(function(e){toast(e.message);});}
+  var sh=sheet({title:'选择视频源文件夹',body:body,center:true,onClose:function(){finish(true);}});
+  body.querySelector('[data-a=all]').onclick=function(){var inputs=Array.from(list.querySelectorAll('input'));var next=!inputs.every(function(n){return n.checked;});inputs.forEach(function(n){n.checked=next;});};
+  body.querySelector('[data-a=import]').onclick=function(){if(!list.querySelector('input:checked')){toast('请至少选择一个文件夹');return;}finish(false);sh.close();};
+});
 Events.on("moduleImported",function(r){if(r.cancelled)return;invalidateSourceHome();if(Router.current&&Router.current.page==="sources")Pages.sources(Router.current.root);var failures=r.failed||[];toast(r.error||("成功导入 "+(r.installed||0)+" 个视频源"+(failures.length?"；失败 "+failures.length+" 个":"")));if(failures.length){var b=el('<div></div>');failures.forEach(function(f){var line=el('<p></p>');line.textContent=(f.id||"模块")+"："+f.error;b.appendChild(line);});sheet({title:"导入失败明细",body:b,center:true});}});
 /* ---------- nav ---------- */
 var NAV = [
@@ -515,9 +575,11 @@ var NAV = [
   { id: "favorites", label: "收藏", icon: "heart" },
   { id: "settings", label: "设置", icon: "settings" }
 ];
-var DESKTOP_NAV=NAV.slice(),MOBILE_NAV=[NAV[0],NAV[1],{id:"library",label:"历史 / 收藏",icon:"history"},NAV[4]];
+var DESKTOP_NAV=NAV.slice();DESKTOP_NAV.splice(2,0,{id:"live",label:"直播",icon:"monitor"});
+var MOBILE_NAV=[NAV[0],{id:"category",label:"发现",icon:"grid"},{id:"library",label:"历史 / 收藏",icon:"history"},NAV[4]];
 function renderNav(active) {
   NAV = isDesktop()?DESKTOP_NAV:MOBILE_NAV;
+  if(!isDesktop()&&active==="live")active="category";
   var tabbar = document.getElementById("tabbar");
   var sidebar = document.getElementById("sidebar");
   var html = "";
@@ -536,12 +598,12 @@ function renderNav(active) {
 }
 
 var mainTabs={};
-function bindNavSwipe(bar){if(bar.__navSwipe)return;bar.__navSwipe=true;var p=null,ignore=0;bar.addEventListener("touchstart",function(e){if(e.touches.length===1){var t=e.touches[0];p={x:t.clientX,y:t.clientY};}},{passive:true});bar.addEventListener("touchmove",function(e){if(!p||!e.touches.length)return;var t=e.touches[0];if(Math.abs(t.clientX-p.x)>18&&Math.abs(t.clientX-p.x)>Math.abs(t.clientY-p.y)*1.4&&e.cancelable)e.preventDefault();},{passive:false});bar.addEventListener("touchend",function(e){if(!p)return;var t=e.changedTouches[0],dx=t.clientX-p.x,dy=t.clientY-p.y;p=null;if(Math.abs(dx)>55&&Math.abs(dx)>Math.abs(dy)*1.5){var nav=window.LayoutEditor?LayoutEditor.navOrder():NAV,i=nav.findIndex(function(n){return n.id===Router.current.page;}),next=nav[i+(dx<0?1:-1)];if(next){ignore=Date.now()+350;switchMainTab(next.id);if(e.cancelable)e.preventDefault();}}},{passive:false});bar.addEventListener("touchcancel",function(){p=null;});bar.addEventListener("click",function(e){if(Date.now()<ignore){e.preventDefault();e.stopImmediatePropagation();}},true);}
+function bindNavSwipe(bar){if(bar.__navSwipe)return;bar.__navSwipe=true;var p=null,ignore=0;bar.addEventListener("touchstart",function(e){if(e.touches.length===1){var t=e.touches[0];p={x:t.clientX,y:t.clientY};}},{passive:true});bar.addEventListener("touchmove",function(e){if(!p||!e.touches.length)return;var t=e.touches[0];if(Math.abs(t.clientX-p.x)>18&&Math.abs(t.clientX-p.x)>Math.abs(t.clientY-p.y)*1.4&&e.cancelable)e.preventDefault();},{passive:false});bar.addEventListener("touchend",function(e){if(!p)return;var t=e.changedTouches[0],dx=t.clientX-p.x,dy=t.clientY-p.y;p=null;if(Math.abs(dx)>55&&Math.abs(dx)>Math.abs(dy)*1.5){var nav=window.LayoutEditor?LayoutEditor.navOrder():NAV,i=nav.findIndex(function(n){return n.id===(Router.current.page==="live"&&!isDesktop()?"category":Router.current.page);}),next=nav[i+(dx<0?1:-1)];if(next){ignore=Date.now()+350;switchMainTab(next.id);if(e.cancelable)e.preventDefault();}}},{passive:false});bar.addEventListener("touchcancel",function(){p=null;});bar.addEventListener("click",function(e){if(Date.now()<ignore){e.preventDefault();e.stopImmediatePropagation();}},true);}
 
 function switchMainTab(page,returning){
  if(!NAV.some(function(n){return n.id===page;})||Router.current.page===page)return;
  var old=Router.current, base=Router.stack[0];
- function retain(e){return e&&/^(home|category|library|history|favorites)$/.test(e.page)&&e.root&&e.root.__alive;}
+ function retain(e){return e&&/^(home|category|library|history|favorites|live)$/.test(e.page)&&e.root&&e.root.__alive;}
  if(retain(base))mainTabs[base.page]=base;
  var entry=mainTabs[page];if(!retain(entry))entry={page:page,params:{},scroll:0};
  Router.stack.forEach(function(e){if(e!==entry&&!retain(e)&&e.root)e.root.__alive=false;});
@@ -550,7 +612,7 @@ function switchMainTab(page,returning){
 function bindMainPager(root){if(root.__mainPager)return;root.__mainPager=true;var start=null;
  root.addEventListener("touchstart",function(e){if(e.touches.length!==1||e.target.closest("input,textarea,select,button,#catalog,.tabs,.chips,.catalog-nav,.range-tabs,.row-tools,.search-pager,.library-pager,.library-date-tabs")){start=null;return;}var t=e.touches[0];if(t.clientX<24||t.clientX>innerWidth-24){start=null;return;}start={x:t.clientX,y:t.clientY};},{passive:true});
  root.addEventListener("touchmove",function(e){if(!start||!e.touches.length)return;var t=e.touches[0],dx=t.clientX-start.x,dy=t.clientY-start.y;if(Math.abs(dy)>18&&Math.abs(dy)>Math.abs(dx)){start=null;return;}if(Math.abs(dx)>20&&Math.abs(dx)>Math.abs(dy)*1.4&&e.cancelable)e.preventDefault();},{passive:false});
- root.addEventListener("touchend",function(e){if(!start)return;var t=e.changedTouches[0],dx=t.clientX-start.x,dy=t.clientY-start.y;start=null;if(Math.abs(dx)<65||Math.abs(dx)<Math.abs(dy)*1.5)return;var order=window.LayoutEditor?LayoutEditor.navOrder():NAV,i=order.findIndex(function(n){return n.id===Router.current.page;}),n=order[i+(dx<0?1:-1)];if(n)switchMainTab(n.id);},{passive:true});root.addEventListener("touchcancel",function(){start=null;});
+ root.addEventListener("touchend",function(e){if(!start)return;var t=e.changedTouches[0],dx=t.clientX-start.x,dy=t.clientY-start.y;start=null;if(Math.abs(dx)<65||Math.abs(dx)<Math.abs(dy)*1.5)return;var order=window.LayoutEditor?LayoutEditor.navOrder():NAV,i=order.findIndex(function(n){return n.id===(Router.current.page==="live"&&!isDesktop()?"category":Router.current.page);}),n=order[i+(dx<0?1:-1)];if(n)switchMainTab(n.id);},{passive:true});root.addEventListener("touchcancel",function(){start=null;});
 }
 /* ---------- file pick ---------- */
 var FilePick = { pending: null };
@@ -589,7 +651,7 @@ function coverImg(url, ref, title) {
   var placeholder = '<div class="no-cover" role="img" aria-label="默认影视封面"></div>';
   var normalized = normalizeImage(url, ref);
   if (!normalized) return placeholder;
-  return placeholder + '<img loading="lazy" decoding="async" src="' + esc(px(normalized, ref)) + '" data-retry="' + esc(px(normalized, "", true)) + '" onerror="imageFailed(this)" alt="">';
+  return placeholder + '<img loading="'+(App.platform==="android"?"eager":"lazy")+'" decoding="async" src="' + esc(px(normalized, ref)) + '" data-retry="' + imageRetryAttr(normalized, ref) + '" onload="imageLoaded(this)" onerror="imageFailed(this)" alt="">';
 }
 // Recheck after a page completes and whenever its viewport changes, even without scrolling.
 function infiniteScroll(pageEl, fn, active) {
@@ -599,28 +661,39 @@ function infiniteScroll(pageEl, fn, active) {
   if(window.ResizeObserver){var observer=new ResizeObserver(function(){var w=pageEl.clientWidth,h=pageEl.clientHeight;if(w!==lastWidth||h!==lastHeight){lastWidth=w;lastHeight=h;check();}});observer.observe(pageEl);}
   pageEl.__checkPagination=check;check();return check;
 }
+/* Shared themed status indicator. State changes do not replace the scroll container. */
+function feedStatus(node,state,text,progress){
+  node.style.setProperty("--feed-progress",String(Math.max(0,Math.min(1,progress||0))));
+  if(node.dataset.feedState===state&&node.__feedText===text)return;node.dataset.feedState=state;node.__feedText=text;
+  node.innerHTML='<span class="feed-symbol" aria-hidden="true">'+icon(state==="loading"?"refresh":state==="error"?"alert":state==="done"?"check":state==="more"?"chevUp":"chevDown")+'</span><span class="feed-copy">'+esc(text)+'</span><span class="feed-meter" aria-hidden="true"><i></i></span>';
+}
 function pullRefresh(pageEl, fn) {
-  var startY = 0, pulling = false;
-  var hint = el('<div class="pull-hint">下拉刷新</div>');
-  pageEl.insertBefore(hint, pageEl.firstChild);
-  pageEl.addEventListener("touchstart", function (e) {
-    if (pageEl.scrollTop <= 0) { startY = e.touches[0].clientY; pulling = true; }
-  }, { passive: true });
-  pageEl.addEventListener("touchmove", function (e) {
-    if (!pulling) return;
-    var dy = e.touches[0].clientY - startY;
-    if (dy > 60 && pageEl.scrollTop <= 0) { hint.classList.add("on"); hint.textContent = "松开刷新"; }
-    else hint.classList.remove("on");
-  }, { passive: true });
-  pageEl.addEventListener("touchend", function () {
-    if (hint.classList.contains("on")) {
-      hint.textContent = "正在刷新…";
-      Promise.resolve(fn()).then(function () {
-        hint.classList.remove("on"); hint.textContent = "下拉刷新";
-      });
-    }
-    pulling = false;
+  var touch=null,busy=false,armed=false,threshold=38,settle=0;
+  var hint=el('<div class="pull-hint feed-status" role="status" aria-live="polite"></div>');
+  pageEl.insertBefore(hint,pageEl.firstChild);feedStatus(hint,"idle","下拉刷新",0);
+  function reset(){touch=null;armed=false;hint.classList.remove("on");hint.style.removeProperty("--pull-height");feedStatus(hint,"idle","下拉刷新",0);}
+  pageEl.addEventListener("touchstart",function(e){
+    if(busy||e.touches.length!==1||pageEl.scrollTop>3||e.target.closest("input,textarea,select,.tabs,.chips,.sheet,.dialog")){touch=null;return;}
+    clearTimeout(settle);var t=e.touches[0];touch={id:t.identifier,x:t.clientX,y:t.clientY,axis:""};armed=false;
+  },{passive:true});
+  pageEl.addEventListener("touchmove",function(e){
+    if(!touch||busy)return;if(e.touches.length!==1){reset();return;}
+    var t=e.touches[0];if(t.identifier!==touch.id)return;
+    var dx=t.clientX-touch.x,dy=t.clientY-touch.y;
+    if(!touch.axis&&Math.max(Math.abs(dx),Math.abs(dy))>=7)touch.axis=dy>0&&dy>Math.abs(dx)*1.15?"pull":"other";
+    if(touch.axis!=="pull")return;
+    if(pageEl.scrollTop>3||dy<=0){if(dy<=0)reset();return;}
+    if(e.cancelable)e.preventDefault();
+    armed=dy>=threshold;hint.classList.add("on");hint.style.setProperty("--pull-height",Math.min(56,Math.max(12,dy*.72))+"px");
+    feedStatus(hint,armed?"armed":"pull",armed?"松开刷新":"下拉刷新",dy/threshold);
+  },{passive:false});
+  pageEl.addEventListener("touchend",function(e){
+    if(!touch||!Array.from(e.changedTouches).some(function(t){return t.identifier===touch.id;}))return;
+    touch=null;if(!armed||busy){reset();return;}armed=false;busy=true;
+    hint.classList.add("on");hint.style.setProperty("--pull-height","50px");feedStatus(hint,"loading","正在刷新…",1);
+    Promise.resolve().then(fn).then(function(ok){feedStatus(hint,ok===false?"error":"done",ok===false?"刷新失败":"刷新完成",1);},function(){feedStatus(hint,"error","刷新失败",1);}).finally(function(){settle=setTimeout(function(){busy=false;reset();},360);});
   });
+  pageEl.addEventListener("touchcancel",function(){if(!busy)reset();},{passive:true});
 }
 function topbarScrollWatch(pageEl) {
   var bar = pageEl.querySelector(".topbar");
@@ -633,7 +706,7 @@ function topbarScrollWatch(pageEl) {
 /* ---------- boot / layout recovery ---------- */
 function showStartup(root, message, failed) {
   if(!failed){root.innerHTML="";if(window.renderHomeStartup)renderHomeStartup(root);return;}
-  root.innerHTML = '<div class="startup-status"><div class="startup-version">优幕 1.0.6</div><h2>本地页面初始化</h2><p></p></div>';
+  root.innerHTML = '<div class="startup-status"><div class="startup-version">优幕 1.0.7</div><h2>本地页面初始化</h2><p></p></div>';
   root.querySelector("p").textContent = message;
   if (failed) {
     var b = document.createElement("button"); b.className = "btn btn-primary"; b.textContent = "重新连接";
@@ -648,7 +721,8 @@ function reportLayout(root, pageName) {
     if (r.width < 2 || r.height < 2) {
       // Explicit pixel fallback for WebView viewport/percentage-height bugs.
       var nav = document.getElementById("tabbar"), side = document.getElementById("sidebar");
-      var bottom = getComputedStyle(nav).display === "none" ? 0 : nav.offsetHeight || 58;
+      var floating=App.platform==="android"&&["glass","silk","orbit"].indexOf(document.body.dataset.design)>=0;
+      var bottom = floating||getComputedStyle(nav).display === "none" ? 0 : nav.offsetHeight || 58;
       var left = getComputedStyle(side).display === "none" ? 0 : side.offsetWidth || 86;
       var appRect=document.getElementById("app").getBoundingClientRect();
       main.style.width = Math.max(1, appRect.width-left) + "px";
@@ -657,7 +731,7 @@ function reportLayout(root, pageName) {
       r = root.getBoundingClientRect();
     }
     if (r.width > 1 && r.height > 1 && root.firstChild && nativeBridge()) {
-      call("device.uiReady", {page:pageName, width:Math.round(r.width),height:Math.round(r.height),version:"1.0.6",ready:App.ready}).catch(function(){});
+      call("device.uiReady", {page:pageName, width:Math.round(r.width),height:Math.round(r.height),version:"1.0.7",ready:App.ready}).catch(function(){});
     }
   }); });
 }
@@ -698,12 +772,12 @@ function boot() {
         if(Settings.get("playerEngine","web")!=="web")Settings.set("playerEngine","web");
         if(!Settings.get("shortcutV109",false)){var old={back:"Numpad4",forward:"Numpad6",volumeUp:"Numpad8",volumeDown:"Numpad2",boost:"Numpad6"};Object.keys(old).forEach(function(k){if(Settings.get("shortcut:"+k,old[k])===old[k])Settings.set("shortcut:"+k,Shortcut.defaults[k]);});Settings.set("shortcutV109",true);}
       } App.ready = true; boot.running = false; applyTheme(); applyLayoutWidth();
-      if (Router.current) Router.render(Router.current, false);
+      if (!UiCheckpoint.restore() && Router.current) Router.render(Router.current, false);
       if(!isDesktop())call("device.takeShortcut").then(openAppShortcut).catch(function(){});
       return (window.RemoteApp ? RemoteApp.check(false) : Promise.resolve()).then(function(){return call("modules.checkUpdates", {}).catch(function () { return []; });});
     }).then(function (updates) {
       if (updates && updates.length && window.showUpdateDialog) window.showUpdateDialog(updates);
-    }).catch(fail);
+    }).catch(function(e){if(App.ready){console.warn("启动后的远程检查失败",e);return;}fail(e);});
   }
   connect();
 }
@@ -727,8 +801,9 @@ function sourceCover(box,d,source){
   if(box.matches(".card-cover,.row-cover"))bindPosterActions(box,d);
   if(d.localCover && App.proxyBase && d.localCover.indexOf(App.proxyBase+"/p/cache/")===0){var local=box.querySelector("img")||document.createElement("img");local.alt="";local.loading="lazy";local.decoding="async";local.src=d.localCover;local.removeAttribute("data-retry");local.onerror=function(){imageFailed(local);};if(!local.parentNode)box.appendChild(local);return;}
   var ref=coverBase(source,d.coverReferer||d.referer||((d.cover||{}).referer)||""), raw=d.cover||d.coverUrl||d.poster||d.pic||"";
-  function show(url,r){var normalized=normalizeImage(url,r||ref);if(!normalized)return;var img=box.querySelector("img");if(!img){img=document.createElement("img");img.alt="";img.loading="lazy";img.decoding="async";box.appendChild(img);}img.style.display="";img.onerror=function(){imageFailed(img);};img.setAttribute("data-retry",px(normalized,"",true));img.src=px(normalized,r||ref);}
+  function show(url,r){var normalized=normalizeImage(url,r||ref);if(!normalized)return;var img=box.querySelector("img");if(!img){img=document.createElement("img");img.alt="";img.loading="lazy";img.decoding="async";box.appendChild(img);}img.style.display="";img.onload=function(){imageLoaded(img);};img.onerror=function(){imageFailed(img);};img.setAttribute("data-retry",JSON.stringify(imageCandidates(normalized,r||ref).slice(1)));img.src=px(normalized,r||ref);}
   if(raw&&(!box.querySelector("img")||!box.querySelector("img").getAttribute("src")))show(raw,ref);
+  if(source==="live")return;
   var info=SourceInfo[source];
   if(info&&(!Array.isArray(info.capabilities)||info.capabilities.indexOf("cover")<0))return;
   if(!source||!(d.sourceId||d.id||d.dramaId))return;
@@ -836,3 +911,31 @@ function episodeCacheBadge(node,source,drama,chapter){var mark=document.createEl
 function updateEpisodeCacheBadge(mark){var st=mark.dataset.local?"completed":EpisodeCacheStatus.items.get(mark.dataset.cacheEpisode);mark.textContent=st==="completed"?"本地":st==="queued"||st==="downloading"?"下载中":st==="paused"?"已暂停":"";mark.hidden=!mark.textContent;mark.classList.toggle("local",st==="completed");}
 function pollEpisodeCache(){if(!App.ready||EpisodeCacheStatus.pending||!document.querySelector("[data-cache-episode]"))return;EpisodeCacheStatus.pending=true;call("downloads.list").then(function(ts){var map=new Map();(ts||[]).forEach(function(t){var k=cacheIdentity(t.source,t.drama,t.chapter);if(map.get(k)!=="completed")map.set(k,t.status);});EpisodeCacheStatus.items=map;document.querySelectorAll("[data-cache-episode]").forEach(updateEpisodeCacheBadge);}).catch(function(){}).finally(function(){EpisodeCacheStatus.pending=false;});}
 setInterval(pollEpisodeCache,1800);
+
+/* Optional Windows JavaScript engines. Hardware decode remains under WebView2 control. */
+var WindowsKernel = (function(){
+  var builtin=window.Hls, loaded={};
+  function selection(){return App.platform==="windows"?Settings.get("windowsKernel","default"):"default";}
+  function load(id){if(!builtin)builtin=window.Hls;if(id==="default")return Promise.resolve(builtin||window.Hls);if(loaded[id])return loaded[id];
+    var p=call("kernels.url",{id:id}).then(function(url){return new Promise(function(resolve,reject){var script=document.createElement("script");script.src=url;script.onload=function(){var lib=id==="hls"?window.Hls:id==="dash"?window.dashjs:window.shaka;if(id==="hls"&&builtin)window.Hls=builtin;script.remove();if(lib)resolve(lib);else reject(Error("内核没有导出预期接口"));};script.onerror=function(){script.remove();reject(Error("无法加载已安装内核"));};document.head.appendChild(script);});});loaded[id]=p.catch(function(e){delete loaded[id];throw e;});return loaded[id];}
+  return {selection:selection,load:load,builtin:function(){return builtin||window.Hls;},forget:function(id){delete loaded[id];}};
+})();
+function windowsKernelPanel(onChange){
+  var body=el('<div class="kernel-panel"><div class="kernel-hero"><span class="kernel-kicker">WINDOWS · PLAYBACK ENGINE</span><h3>播放器内核</h3><p>选择流媒体解析引擎。实际音视频解码由 WebView2 与系统自动管理。</p></div><div class="kernel-list"></div><div class="kernel-download" hidden aria-live="polite"><div class="kernel-download-head"><strong></strong><span class="kernel-percent"></span></div><progress max="100"></progress><div class="kernel-download-detail"></div></div><button class="btn btn-block kernel-restore">恢复原 WebView 播放器及默认解码</button><p class="ps-note">外部内核来自指定 JSON。清单没有签名或校验值，下载前请确认信任来源。切换后在下次加载时生效。</p></div>');
+  var list=body.querySelector(".kernel-list"),restore=body.querySelector(".kernel-restore"),panel=body.querySelector(".kernel-download"),busy=false,localBusy=false,polledBusy=false,timer=0,localError=null;
+  var desc={default:"内置 HLS + WebView2 · MP4 / HLS",hls:"HLS 自适应直播和点播",dash:"MPEG-DASH 自适应视频",shaka:"DASH / HLS 自适应流媒体"};
+  function size(n){n=Math.max(0,Number(n)||0);return n>=1048576?(n/1048576).toFixed(2)+" MB":(n/1024).toFixed(1)+" KB";}
+  function buttons(){busy=localBusy||polledBusy;restore.disabled=busy;list.querySelectorAll("button").forEach(function(b){b.disabled=busy||b.dataset.active==="yes";});}
+  function show(p){if(!p||!p.phase||p.phase==="idle")return;panel.hidden=false;var phase={connecting:"正在连接下载服务器",downloading:"正在下载",extracting:"正在解压和安装",done:"下载安装完成",error:"下载或安装失败"}[p.phase]||p.phase;
+    panel.querySelector("strong").textContent=(p.id||"")+" · "+phase;var bar=panel.querySelector("progress"),total=Number(p.total),bytes=Number(p.bytes)||0,known=total>0,percent=known?Math.min(100,Math.floor(bytes/total*100)):0;
+    if(p.phase==="done"||p.phase==="extracting"){bar.value=100;panel.querySelector(".kernel-percent").textContent="100%";}else if(known){bar.value=percent;panel.querySelector(".kernel-percent").textContent=percent+"%";}else{bar.removeAttribute("value");panel.querySelector(".kernel-percent").textContent="总大小未知";}
+    panel.querySelector(".kernel-download-detail").textContent=p.phase==="error"?(p.error||"请重试"):size(bytes)+" / "+(known?size(total):"未知")+(p.phase==="downloading"?" · "+size(p.speed)+"/s":"");
+  }
+  function poll(){if(!body.isConnected){clearTimeout(timer);return;}call("kernels.status").then(function(p){if(!body.isConnected)return;var was=polledBusy;polledBusy=!!(p&&p.busy);if(p&&p.phase&&!localError)show(p);buttons();if(was&&!polledBusy&&!localBusy)draw();}).catch(function(){}).finally(function(){if(body.isConnected)timer=setTimeout(poll,busy?500:1000);});}
+  async function select(id){await call("settings.set",{key:"windowsKernel",value:id});Settings.data.windowsKernel=id;if(id==="default"){await call("settings.set",{key:"decoderMode",value:"auto"});Settings.data.decoderMode="auto";}toast(id==="default"?"已恢复默认播放器":"内核已切换");if(onChange&&body.isConnected)onChange();else draw();}
+  function draw(){call("kernels.list").then(function(data){if(!body.isConnected)return;list.replaceChildren();[{id:"default",name:"WebView2 · 默认",installed:true}].concat(data||[]).forEach(function(k){var active=WindowsKernel.selection()===k.id,row=el('<div class="kernel-card"><div class="kernel-mark">'+(k.id==="default"?"W":k.id.slice(0,1).toUpperCase())+'</div><div class="kernel-info"><strong></strong><small></small><span></span></div><button class="btn btn-sm"></button></div>');row.classList.toggle("selected",active);row.querySelector("strong").textContent=k.name;row.querySelector("small").textContent=desc[k.id]||"";row.querySelector(".kernel-info span").textContent=active?"当前使用":k.installed?"已安装":"未下载";var b=row.querySelector("button");b.textContent=active?"使用中":k.installed?"启用":"下载并启用";b.dataset.active=active?"yes":"no";b.onclick=async function(){if(busy)return;localError=null;try{if(!k.installed){var yes=await confirmDlg({title:"信任第三方内核？",body:"将下载并执行来自指定 JSON 的 "+k.name+" JavaScript。该来源未提供签名或校验值，只有确认信任时才继续。"});if(!yes||busy)return;localBusy=true;buttons();b.textContent="下载中…";show({id:k.id,phase:"connecting",bytes:0,total:-1});await call("kernels.install",{id:k.id,trusted:true});WindowsKernel.forget(k.id);}if(k.id!=="default")await WindowsKernel.load(k.id);await select(k.id);}catch(e){localError=e.message;show({id:k.id,phase:"error",error:e.message});toast(e.message);}finally{localBusy=false;buttons();draw();}};list.appendChild(row);});buttons();}).catch(function(e){list.textContent=e.message;});}
+  restore.onclick=function(){if(!busy)select("default").catch(function(e){toast(e.message);});};draw();setTimeout(poll,0);return body;
+}
+
+function skipSettingKey(source,drama,kind){drama=drama||{};var id=String(drama.sourceId||drama.id||drama.title||drama.name||"");if(id.startsWith(source+":"))id=id.slice(source.length+1);return "skip-v7:"+encodeURIComponent(String(source))+":"+encodeURIComponent(id)+":"+kind;}
+function skipSettingValue(source,drama,kind){var per=Settings.get(skipSettingKey(source,drama,kind),null);if(per==null&&drama.id&&String(drama.id).startsWith(source+":"))per=Settings.get("skip:"+drama.id+":"+kind,null);if(per==null)per=Settings.get("skipDefaultV2:"+kind,0);return Math.max(0,Math.min(180,Number(per)||0));}

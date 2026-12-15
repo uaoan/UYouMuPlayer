@@ -1,0 +1,5 @@
+PASS simulated live grow/shrink fills shell and browser on every size sample
+PASS unchanged native sizes cause no redundant resize
+PASS stale browser corrected even when shell already matches parent
+PASS delayed native commit catches up on next sample
+PASS minimized/zero client area skipped

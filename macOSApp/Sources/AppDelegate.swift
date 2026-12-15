@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
     private var window:NSWindow!, errorPanel:NSStackView?, pickerOpen=false
     static func main(){let app=NSApplication.shared;let delegate=AppDelegate();app.delegate=delegate;app.setActivationPolicy(.regular);app.run();withExtendedLifetime(delegate){}}
     func applicationDidFinishLaunching(_ notification:Notification){
-        let window=NSWindow(contentRect:NSRect(x:0,y:0,width:1080,height:740),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false);window.title="优幕 1.0.6";window.minSize=NSSize(width:560,height:420);window.backgroundColor = .black;window.isReleasedWhenClosed=false;window.delegate=self;window.center();self.window=window
+        let window=NSWindow(contentRect:NSRect(x:0,y:0,width:1080,height:740),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false);window.title="优幕 1.0.7";window.minSize=NSSize(width:560,height:420);window.backgroundColor = .black;window.isReleasedWhenClosed=false;window.delegate=self;window.center();self.window=window
         host.deviceHost=self;let container=NSView();window.contentView=container;let web=host.web!;web.translatesAutoresizingMaskIntoConstraints=false;container.addSubview(web);NSLayoutConstraint.activate([web.leadingAnchor.constraint(equalTo:container.leadingAnchor),web.trailingAnchor.constraint(equalTo:container.trailingAnchor),web.topAnchor.constraint(equalTo:container.topAnchor),web.bottomAnchor.constraint(equalTo:container.bottomAnchor)])
         host.showError={[weak self] message in self?.error(message)};host.uiReady={[weak self] in self?.errorPanel?.removeFromSuperview();self?.errorPanel=nil};window.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true);host.start()
     }

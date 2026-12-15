@@ -1,0 +1,7 @@
+PASS Windows original request unchanged
+PASS Android normal proxy first, signed query preserved, fallback receives actual image (mock route)
+PASS 40px refresh, horizontal/cancel rejection, no double refresh, real promise lifecycle
+PASS pagination loading and completed state
+PASS all 15 distinct footer layouts in light/dark
+PASS all 15 distinct real volume HUD layouts in light/dark; cancel hides
+PASS actual brightness, long-press speed and pinch zoom gesture feedback

@@ -12,19 +12,48 @@ import java.net.URLDecoder
 import java.util.Base64
 import java.util.concurrent.Executors
 
-class ProxyServer {
+class ProxyServer(private val androidPosterCompat: Boolean = false) {
+    @Volatile var posterTranscoder: ((ByteArray) -> ByteArray?)? = null
     private var server: ServerSocket? = null
     private val pool = Executors.newFixedThreadPool(12) { work -> Thread(work, "media-request").apply { isDaemon = true } }
     private val ingress = Executors.newFixedThreadPool(8) { work -> Thread(work, "proxy-ingress").apply { isDaemon = true } }
-    private val localPool = Executors.newFixedThreadPool(6) { work -> Thread(work, "local-media-request").apply { isDaemon = true } }
+    private val localPool = Executors.newFixedThreadPool(12) { work -> Thread(work, "local-media-request").apply { isDaemon = true } }
     private val imagePool = Executors.newFixedThreadPool(6) { work -> Thread(work, "image-request").apply { isDaemon = true } }
     private val imageClient = Http.client.newBuilder().connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS).callTimeout(12, java.util.concurrent.TimeUnit.SECONDS).build()
+    @Volatile var kernelReader: ((String) -> ByteArray?)? = null
     @Volatile var uiReader: ((String) -> ByteArray?)? = null
     val uiUrl: String get() = "$base/ui/$token/index.html"
-    private val uiTypes = mapOf("index.html" to "text/html", "app.css" to "text/css", "core.js" to "application/javascript", "pages.js" to "application/javascript", "category.js" to "application/javascript", "player.js" to "application/javascript", "logvar.js" to "application/javascript", "cast.js" to "application/javascript", "data-app.js" to "application/javascript", "lan-transfer.js" to "application/javascript", "watch-together.js" to "application/javascript", "youmu.svg" to "image/svg+xml", "anime4k.js" to "application/javascript", "vendor/hls.min.js" to "application/javascript", "layout-editor.js" to "application/javascript", "enhance-wasm.js" to "application/javascript", "fast-enhance.js" to "application/javascript", "cover-default.svg" to "image/svg+xml", "wechat-pay.png" to "image/png", "alipay-pay.jpg" to "image/jpeg", "enhance.wasm" to "application/wasm")
+    private val uiTypes = mapOf("index.html" to "text/html", "app.css" to "text/css", "core.js" to "application/javascript", "pages.js" to "application/javascript", "category.js" to "application/javascript", "live.js" to "application/javascript", "player.js" to "application/javascript", "logvar.js" to "application/javascript", "cast.js" to "application/javascript", "data-app.js" to "application/javascript", "lan-transfer.js" to "application/javascript", "watch-together.js" to "application/javascript", "youmu.svg" to "image/svg+xml", "anime4k.js" to "application/javascript", "vendor/hls.min.js" to "application/javascript", "layout-editor.js" to "application/javascript", "enhance-wasm.js" to "application/javascript", "fast-enhance.js" to "application/javascript", "cover-default.svg" to "image/svg+xml", "wechat-pay.png" to "image/png", "alipay-pay.jpg" to "image/jpeg", "enhance.wasm" to "application/wasm")
     private val mediaClient = Http.client.newBuilder().readTimeout(60, java.util.concurrent.TimeUnit.SECONDS).callTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS).build()
     private val meter = PlaybackMeter()
     fun speed(id:String):Long? = meter.rate(id)
+    // In-memory diagnostics deliberately contain no URLs, credentials or browsing titles.
+    private val posterTrace = java.util.ArrayDeque<String>()
+    private fun tracePoster(message: String) { if (androidPosterCompat) synchronized(posterTrace) {
+        if (posterTrace.size >= 80) posterTrace.removeFirst()
+        posterTrace.addLast("${System.currentTimeMillis()} $message")
+    } }
+    fun posterReport(): String = synchronized(posterTrace) { posterTrace.joinToString("\n") }
+    // Native WebView fallback only for this instance's authenticated poster route.
+    // No direct remote WebView navigation and no changes to Windows/media requests.
+    private val nativePosterCache = object : java.util.LinkedHashMap<String, Pair<ByteArray,String>>(32, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<ByteArray,String>>?): Boolean = size > 32
+    }
+    fun nativePoster(requestUrl: String): Pair<ByteArray,String>? {
+        if (!androidPosterCompat) return null
+        val req = requestUrl.toHttpUrlOrNull() ?: return null
+        if (req.scheme != "http" || req.host != "127.0.0.1" || req.port != port || req.encodedPath != "/p" ||
+            req.queryParameter("t") != token || req.queryParameter("img") != "1" || req.queryParameter("nativePoster") != "1") return null
+        val url = req.queryParameter("u")?.let { runCatching { dec(it) }.getOrNull() } ?: return null
+        val ref = req.queryParameter("r")?.let { runCatching { dec(it) }.getOrNull() }
+        val relay = PosterImagePolicy.relay(url, ref)
+        val key = (relay?.url ?: url) + "\n" + (relay?.referer ?: ref).orEmpty()
+        synchronized(nativePosterCache) { nativePosterCache[key] }?.let { return it }
+        return PosterImagePolicy.fetch(relay?.url ?: url, relay?.referer ?: ref, true, posterTranscoder, windowsFirst = true, decodeFirst = true, trace = ::tracePoster).also { result ->
+            if (result != null && result.second == "image/jpeg" && result.first.size <= 512 * 1024) synchronized(nativePosterCache) { nativePosterCache[key] = result }
+            tracePoster(if (result == null) "native WebView fallback: failed" else "native WebView fallback: ${result.second} ${result.first.size} bytes")
+        }
+    }
     private val token = java.util.UUID.randomUUID().toString()
     private data class Playlist(val text: String, val url: String, val referer: String?, val headers: Map<String, String>?, val created: Long)
     private val playlists = java.util.concurrent.ConcurrentHashMap<String, Playlist>()
@@ -56,7 +85,7 @@ class ProxyServer {
                             val line = readLine(input) ?: return@execute
                             val target = line.split(" ").getOrNull(1).orEmpty()
                             // Keep static UI on ingress and route images separately, so posters cannot occupy video workers.
-                            if (target.startsWith("/ui/")) handle(socket, input, line)
+                            if (target.startsWith("/ui/") || target.startsWith("/kernel/")) handle(socket, input, line)
                             else {
                                 val executor = when {
                                     target.startsWith("/p/cache/") && LanCachePolicy.coverName.matches(target.substringBefore('?').substringAfterLast('/')) -> imagePool
@@ -94,7 +123,7 @@ class ProxyServer {
             playlists[id] = Playlist(playlist, uri.toString(), referer, headers, now)
             return "$base/p/stream.m3u8?t=$token&list=$id" + (meterId?.let { "&meter=$it" } ?: "")
         }
-        val ext = if (hls || uri.encodedPath.endsWith(".m3u8", true) || uri.encodedPath.endsWith(".hls", true)) "/stream.m3u8" else if (uri.encodedPath.endsWith(".mp4", true)) "/stream.mp4" else ""
+        val ext = if (uri.encodedPath.endsWith(".mpd", true)) "/stream.mpd" else if (hls || uri.encodedPath.endsWith(".m3u8", true) || uri.encodedPath.endsWith(".hls", true)) "/stream.m3u8" else if (uri.encodedPath.endsWith(".mp4", true)) "/stream.mp4" else ""
         val sb = StringBuilder("$base/p$ext?t=$token&u=").append(enc(uri.toString()))
         if (!referer.isNullOrEmpty()) sb.append("&r=").append(enc(referer))
         if (!headers.isNullOrEmpty()) {
@@ -126,6 +155,7 @@ class ProxyServer {
 
     private fun handle(socket: Socket, input: BufferedInputStream, requestLine: String) {
         socket.soTimeout = 60000
+        socket.tcpNoDelay = true
         val parts = requestLine.split(" ")
         if (parts.size < 2) return
         val method = parts[0]
@@ -138,6 +168,12 @@ class ProxyServer {
             if (idx > 0) clientHeaders[line.substring(0, idx).trim().lowercase()] = line.substring(idx + 1).trim()
         }
         val out = socket.getOutputStream()
+        if(target.startsWith("/kernel/$token/")) {
+            val id=target.substringAfter("/kernel/$token/").substringBefore('?').removeSuffix(".js")
+            val bytes=if(method in listOf("GET","HEAD")&&id in listOf("dash","hls","shaka"))kernelReader?.invoke(id) else null
+            if(bytes==null){out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray());return}
+            out.write("HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\nContent-Length: ${bytes.size}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n".toByteArray());if(method=="GET")out.write(bytes);out.flush();return
+        }
         if (target.startsWith("/ui/$token/")) {
             val name = target.substringAfter("/ui/$token/").substringBefore('?')
             val type = uiTypes[name]
@@ -180,8 +216,8 @@ class ProxyServer {
                 if(start<0||start>end||start>=size){out.write("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */$size\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray());out.flush();return};partial=true
             }
             val len=(end-start+1).coerceAtLeast(0);val type=when(name.substringAfterLast('.')){"m3u8"->"application/vnd.apple.mpegurl";"ts"->"video/mp2t";"bin"->"application/octet-stream";"jpg"->"image/jpeg";"png"->"image/png";"webp"->"image/webp";"gif"->"image/gif";else->"video/mp4"}
-            val cacheControl=if(LanCachePolicy.coverName.matches(name)) "private, max-age=300" else "no-store"
-            val h=StringBuilder(if(partial)"HTTP/1.1 206 Partial Content\r\n" else "HTTP/1.1 200 OK\r\n").append("Content-Type: $type\r\nContent-Length: $len\r\nAccept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: $cacheControl\r\nConnection: close\r\n")
+            val cacheControl=if(name.endsWith(".m3u8")) "no-store" else "private, max-age=60"
+            val h=StringBuilder(if(partial)"HTTP/1.1 206 Partial Content\r\n" else "HTTP/1.1 200 OK\r\n").append("Content-Type: $type\r\nContent-Length: $len\r\nAccept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: Content-Range, Content-Length, Accept-Ranges\r\nCache-Control: $cacheControl\r\nConnection: close\r\n")
             if(partial)h.append("Content-Range: bytes $start-$end/$size\r\n");out.write(h.append("\r\n").toString().toByteArray())
             if(method=="GET"){r.seek(start);var remaining=len;val b=ByteArray(256*1024);while(remaining>0){val n=r.read(b,0,minOf(remaining,b.size.toLong()).toInt());if(n<0)break;out.write(b,0,n);remaining-=n}}
             out.flush();return
@@ -209,6 +245,18 @@ class ProxyServer {
         val referer = params["r"]?.let { runCatching { dec(it) }.getOrNull() }
         val extraHeaders = params["h"]?.let { runCatching { org.json.JSONObject(dec(it)) }.getOrNull() }
 
+        val legacyPoster = if (androidPosterCompat && params["img"] == "1") PosterImagePolicy.relay(url, referer) else null
+        if (androidPosterCompat && params["img"] == "1" && (legacyPoster != null || params["posterCompat"] in listOf("1", "2"))) {
+            // Both clients submit the original descriptor. Android resolves it natively with the normal Windows request headers first.
+            val result = if (legacyPoster != null) PosterImagePolicy.fetch(legacyPoster.url, legacyPoster.referer, false, posterTranscoder, windowsFirst = true)
+                else PosterImagePolicy.fetch(url, referer, params["posterCompat"] == "2", posterTranscoder, windowsFirst = params["nativePoster"] == "1")
+            if (result == null) { tracePoster("compat image: HTTP 502"); emptyResponse("502 Bad Gateway"); return }
+            val (bytes, mime) = result
+            tracePoster("compat image: HTTP 200 $mime ${bytes.size} bytes")
+            out.write("HTTP/1.1 200 OK\r\nContent-Type: $mime\r\nContent-Length: ${bytes.size}\r\nCache-Control: private, max-age=3600\r\nX-Content-Type-Options: nosniff\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n".toByteArray())
+            if (method == "GET") out.write(bytes)
+            out.flush(); return
+        }
         val builder = Request.Builder().url(url)
         if (params["img"] == "1") builder.header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
         builder.header("User-Agent", Http.DEFAULT_UA)
@@ -227,7 +275,17 @@ class ProxyServer {
                 val finalUrl = resp.request.url.toString()
                 var contentType = resp.header("Content-Type") ?: guessType(finalUrl)
                 if (params["img"] == "1" && contentType.startsWith("application/octet-stream")) contentType = guessType(finalUrl)
+                if (androidPosterCompat && params["img"] == "1" && resp.isSuccessful && method == "GET") {
+                    // Windows streams the real body even when the CDN omits/mislabels the MIME type.
+                    // Android WebView is less forgiving, so advertise the detected image MIME.
+                    val detected = runCatching { PosterImagePolicy.mime(resp.peekBody(64).bytes()) }.getOrNull()
+                    if (detected != null) contentType = detected
+                    else if (contentType.contains("html", true) || contentType.contains("javascript", true) || contentType.contains("svg", true)) {
+                        tracePoster("normal image: blocked non-raster response"); emptyResponse("415 Unsupported Media Type"); return
+                    }
+                }
                 val body = resp.body
+                if (params["img"] == "1") tracePoster("normal image: HTTP ${resp.code} ${contentType.substringBefore(';').take(60)} length=${body?.contentLength() ?: -1} referer=${!referer.isNullOrEmpty()}")
                 val isPlaylist = params["img"] != "1" && resp.isSuccessful && (contentType.contains("mpegurl", true) ||
                     contentType.contains("m3u8", true) ||
                     finalUrl.substringBefore('?').endsWith(".m3u8", true) ||
@@ -253,6 +311,7 @@ class ProxyServer {
 
                 val head = StringBuilder("HTTP/1.1 ${resp.code} ${reason(resp.code)}\r\n")
                 head.append("Content-Type: $contentType\r\n")
+                if (androidPosterCompat && (contentType.contains("html", true) || contentType.contains("javascript", true))) head.append("Content-Security-Policy: sandbox; default-src 'none'\r\nX-Content-Type-Options: nosniff\r\n")
                 val len = body?.contentLength() ?: -1
                 if (len >= 0) head.append("Content-Length: $len\r\n")
                 resp.header("Content-Range")?.let { head.append("Content-Range: $it\r\n") }
@@ -276,7 +335,8 @@ class ProxyServer {
                 }
                 out.flush()
             }
-        } catch (_: Throwable) {
+        } catch (e: Throwable) {
+            if (params["img"] == "1") tracePoster("normal image: ${e.javaClass.simpleName}")
             runCatching {
                 out.write("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
                 out.flush()

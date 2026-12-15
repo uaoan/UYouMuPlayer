@@ -52,7 +52,7 @@ final class NativeCore: NSObject, AppleBackend, URLSessionDownloadDelegate, @unc
     private func resolve(_ p:JSON)throws->Any{let c=p.o("chapter");return try source(p.s("source"),"resolveMedia",[["source":p.s("source"),"dramaId":p.s("dramaId"),"dramaTitle":p.s("dramaTitle"),"chapter":c,"index":c.n("currentEpisode",p.n("index",1)),"downloadQuality":0]])}
     private func handle(_ method:String,_ p:JSON)throws->Any{
         switch method{
-        case "app.info":return ["platform":"ios","name":"优幕","version":"1.0.6","proxyBase":server.base,"proxyToken":server.token,"dataDir":root.path,"nativeWindowDecorations":true]
+        case "app.info":return ["platform":"ios","name":"优幕","version":"1.0.7","proxyBase":server.base,"proxyToken":server.token,"dataDir":root.path,"nativeWindowDecorations":true]
         case "settings.all":return obj("settings")
         case "settings.get":return obj("settings")[p.s("key")] ?? NSNull()
         case "settings.set":var s=obj("settings");s[p.s("key")]=p["value"];try save("settings",s);if p.s("key")=="downloadThreads"{pump()};return true
@@ -97,7 +97,7 @@ final class NativeCore: NSObject, AppleBackend, URLSessionDownloadDelegate, @unc
         case "data.import":return try importViewing(p)
         case "data.fetch":let url=try httpURL(p.s("url"));guard url.scheme=="https" else{throw AppleError("仅支持 HTTPS 备份")};return try text(fetch(url.absoluteString))
         case "data.upload":let url=try httpURL(p.s("url"));guard url.scheme=="https" else{throw AppleError("仅支持 HTTPS 备份")};var r=URLRequest(url:url,timeoutInterval:30);r.httpMethod="PUT";r.httpBody=try jsonData(viewing());r.setValue("application/json",forHTTPHeaderField:"Content-Type");let (_,response)=try BlockingHTTP.fetch(r,follow:false);guard (200..<300).contains(response.statusCode)else{throw AppleError("上传失败 HTTP \(response.statusCode)")};return url.absoluteString
-        case "app.remoteConfig":return ["currentVersion":"1.0.6","newer":false,"direct":false,"notice":JSON()]
+        case "app.remoteConfig":return ["currentVersion":"1.0.7","newer":false,"direct":false,"notice":JSON()]
         case "app.updateLog":return try decodeJSON(fetch("https://pub-eb04bc07615c478999ef6ea4cc366e3b.r2.dev/json/%E4%BC%98%E5%B9%95/update_log.json"))
         case "downloads.list":return downloads.map{t -> JSON in var d=t;d["partialPlayable"]=false;if !t.s("collectionId").isEmpty,let first=downloads.first(where:{$0.s("id")==t.s("collectionCoverId")}) ?? downloads.filter({$0.s("collectionId")==t.s("collectionId")}).min(by:{$0.n("collectionOrder")<$1.n("collectionOrder")}){var drama=first.o("drama");drama["title"]=t.s("collectionTitle");d["collectionDrama"]=drama;d["collectionSource"]=first.s("source")};return d}
         case "downloads.path":return downloadRoot.path
