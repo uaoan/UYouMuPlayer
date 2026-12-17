@@ -1,0 +1,5 @@
+PASS windows real image element loaded via synthetic proxy; correct route order and fallback
+PASS windows global intro, title override zero, restore inherited value
+PASS Windows progress, bytes, speed, activation and default restore (mock bridge)
+PASS android real image element loaded via synthetic proxy; correct route order and fallback
+PASS android global intro, title override zero, restore inherited value

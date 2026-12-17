@@ -1,10 +1,15 @@
 import Foundation
 import ZIPFoundation
+import CryptoKit
 
 /// iOS-native backend. JSON field names are kept compatible with the existing shared UI.
 /// Unsupported methods return errors, never simulated successful operations.
 final class NativeCore: NSObject, AppleBackend, URLSessionDownloadDelegate, @unchecked Sendable {
     private let queue=DispatchQueue(label:"youmu.ios.core",qos:.userInitiated)
+    // Discovery and ordinary network requests do not mutate rule/module state. Keep their
+    // requests off the serial rule queue, so a slow remote index cannot block all browsing.
+    private let discoveryQueue=DispatchQueue(label:"youmu.ios.discovery",qos:.userInitiated)
+    private let networkQueue=DispatchQueue(label:"youmu.ios.network",qos:.userInitiated)
     private var root:URL!, downloadRoot:URL!, server:LocalHTTP!, rules:RuleEngine!
     private var cast:AppleDLNA!
     private var downloads:[JSON]=[], running:[String:URLSessionDownloadTask]=[:], taskIDs:[Int:String]=[:], timing:[String:(Int64,Int64)]=[:], resumeData:[String:Data]=[:]
@@ -16,7 +21,10 @@ final class NativeCore: NSObject, AppleBackend, URLSessionDownloadDelegate, @unc
         try self.save("downloads",self.downloads);let ui=Bundle.main.resourceURL!.appendingPathComponent("WebUI");self.cast=AppleDLNA(ui:ui,downloads:self.downloadRoot);self.server=LocalHTTP(ui:ui,downloads:self.downloadRoot);self.server.start(completion)
     }catch{completion(.failure(error))}}}
     func stop(){queue.async{self.running.values.forEach{$0.cancel()};self.session.invalidateAndCancel();self.cast?.close();self.server?.stop()}}
-    func request(_ method:String,_ params:JSON,_ completion:@escaping(JSON)->Void){queue.async{do{completion(success(try self.handle(method,params)))}catch let e as RuleLogin{completion(["ok":false,"error":e.message,"loginRequired":true])}catch{completion(failure(error))}}}
+    func request(_ method:String,_ params:JSON,_ completion:@escaping(JSON)->Void){
+        let target=method.hasPrefix("category.") ? discoveryQueue : ["net.request","app.remoteConfig","app.updateLog"].contains(method) ? networkQueue : queue
+        target.async{do{completion(success(try self.handle(method,params)))}catch let e as RuleLogin{completion(["ok":false,"error":e.message,"loginRequired":true])}catch{completion(failure(error))}}
+    }
     private func file(_ name:String)->URL{root.appendingPathComponent(name+".json")}
     private func read(_ name:String)->Any?{try? decodeJSON(Data(contentsOf:file(name)))}
     private func obj(_ name:String)->JSON{read(name) as? JSON ?? [:]}
@@ -52,13 +60,29 @@ final class NativeCore: NSObject, AppleBackend, URLSessionDownloadDelegate, @unc
     private func resolve(_ p:JSON)throws->Any{let c=p.o("chapter");return try source(p.s("source"),"resolveMedia",[["source":p.s("source"),"dramaId":p.s("dramaId"),"dramaTitle":p.s("dramaTitle"),"chapter":c,"index":c.n("currentEpisode",p.n("index",1)),"downloadQuality":0]])}
     private func handle(_ method:String,_ p:JSON)throws->Any{
         switch method{
-        case "app.info":return ["platform":"ios","name":"优幕","version":"1.0.6","proxyBase":server.base,"proxyToken":server.token,"dataDir":root.path,"nativeWindowDecorations":true]
+        case "app.info":return ["platform":"ios","name":"优幕","version":"1.0.7","proxyBase":server.base,"proxyToken":server.token,"dataDir":root.path,"nativeWindowDecorations":true]
         case "settings.all":return obj("settings")
         case "settings.get":return obj("settings")[p.s("key")] ?? NSNull()
         case "settings.set":var s=obj("settings");s[p.s("key")]=p["value"];try save("settings",s);if p.s("key")=="downloadThreads"{pump()};return true
         case "home.snapshot.get":return obj("home-snapshot")
         case "home.snapshot.save":let snapshot=p.o("snapshot");guard try jsonData(snapshot).count<=2*1024*1024 else{throw AppleError("首页缓存过大")};try save("home-snapshot",snapshot);return true
         case "danmaku.fetch":return try fetchDanmaku(p)
+        case "index.list":return try repositoryState(true)
+        case "category.list":return try categoryList(p)
+        case "category.filters":return try animeRequest("search_category",["type":"anime"])
+        case "modules.installIndex","modules.update","modules.reinstallIndex":return try repositoryInstall(p,allowDowngrade:method=="modules.reinstallIndex",force:method != "modules.installIndex")
+        case "modules.checkUpdates":
+            if modules().isEmpty{return [JSON]()};return try repositoryState(p.b("force")).filter{$0.b("hasUpdate")}.map{["id":$0.s("id"),"name":$0.s("name"),"current":$0.s("installedVersion"),"latest":$0.s("version")]}
+        case "liveSources.list":return list("live-sources")
+        case "liveSources.save":
+            var rows=list("live-sources");let id=p.s("id"),idx=rows.firstIndex{$0.s("id")==id};guard id.isEmpty || (id.hasPrefix("user-") && idx != nil) else{throw AppleError("默认源不可编辑")};let item=try liveChecked(p,id.isEmpty ? "user-"+UUID().uuidString.lowercased():id);guard !rows.enumerated().contains(where:{$0.offset != idx && liveSame($0.element,item)})else{throw AppleError("此直播源已存在")};if let idx=idx{rows[idx]=item}else{rows.append(item)};return try livePersist(rows)
+        case "liveSources.delete":let ids=p.a("ids") as? [String] ?? [];guard ids.allSatisfy({$0.hasPrefix("user-")})else{throw AppleError("默认源不可删除")};return try livePersist(list("live-sources").filter{!ids.contains($0.s("id"))})
+        case "liveSources.import":return try liveImport(Data(p.s("text").utf8))
+        case "liveSources.export":return try liveExport(p)
+        case "liveSources.importZip":
+            guard let bytes=Data(base64Encoded:p.s("base64")),bytes.count<=8*1024*1024 else{throw AppleError("ZIP 无效或过大")};let archive=try Archive(data:bytes,accessMode:.read);let entries=Array(archive.prefix(2));guard entries.count==1,let entry=entries.first,entry.path=="live-sources.json",entry.type == .file,entry.uncompressedSize<=8*1024*1024 else{throw AppleError("无效直播源 ZIP")};var data=Data();_ = try archive.extract(entry,consumer:{chunk in guard data.count+chunk.count<=8*1024*1024 else{throw AppleError("ZIP 解压超限")};data.append(chunk)});return try liveImport(data)
+        case "apple.exportLiveSources":
+            let data=try jsonData(liveExport(p)),archive=try Archive(accessMode:.create);try archive.addEntry(with:"live-sources.json",type:.file,uncompressedSize:Int64(data.count),compressionMethod:.deflate,provider:{position,size in data.subdata(in:Int(position)..<Int(position)+size)});guard let bytes=archive.data else{throw AppleError("ZIP 创建失败")};return ["name":"优幕-直播源.zip","base64":bytes.base64EncodedString()]
         case "modules.list":return modules().map{m -> JSON in var v=m.o("manifest");v["enabled"]=m.b("enabled",true);v["installed"]=true;v["displayName"]=m.s("displayName",v.s("name"));return v}
         case "modules.installFiles","modules.replaceFiles":if method=="modules.replaceFiles"{guard let mf=try decodeJSON(Data(p.s("manifest").utf8)) as? JSON,mf.s("id")==p.s("id")else{throw AppleError("不能修改模块 ID")};_ = try module(p.s("id"))};return try installFiles(p.s("manifest"),p.s("main"))
         case "modules.installText":return try installText(p.s("text"))
@@ -97,7 +121,7 @@ final class NativeCore: NSObject, AppleBackend, URLSessionDownloadDelegate, @unc
         case "data.import":return try importViewing(p)
         case "data.fetch":let url=try httpURL(p.s("url"));guard url.scheme=="https" else{throw AppleError("仅支持 HTTPS 备份")};return try text(fetch(url.absoluteString))
         case "data.upload":let url=try httpURL(p.s("url"));guard url.scheme=="https" else{throw AppleError("仅支持 HTTPS 备份")};var r=URLRequest(url:url,timeoutInterval:30);r.httpMethod="PUT";r.httpBody=try jsonData(viewing());r.setValue("application/json",forHTTPHeaderField:"Content-Type");let (_,response)=try BlockingHTTP.fetch(r,follow:false);guard (200..<300).contains(response.statusCode)else{throw AppleError("上传失败 HTTP \(response.statusCode)")};return url.absoluteString
-        case "app.remoteConfig":return ["currentVersion":"1.0.6","newer":false,"direct":false,"notice":JSON()]
+        case "app.remoteConfig":return try remoteConfig()
         case "app.updateLog":return try decodeJSON(fetch("https://pub-eb04bc07615c478999ef6ea4cc366e3b.r2.dev/json/%E4%BC%98%E5%B9%95/update_log.json"))
         case "downloads.list":return downloads.map{t -> JSON in var d=t;d["partialPlayable"]=false;if !t.s("collectionId").isEmpty,let first=downloads.first(where:{$0.s("id")==t.s("collectionCoverId")}) ?? downloads.filter({$0.s("collectionId")==t.s("collectionId")}).min(by:{$0.n("collectionOrder")<$1.n("collectionOrder")}){var drama=first.o("drama");drama["title"]=t.s("collectionTitle");d["collectionDrama"]=drama;d["collectionSource"]=first.s("source")};return d}
         case "downloads.path":return downloadRoot.path
@@ -112,10 +136,142 @@ final class NativeCore: NSObject, AppleBackend, URLSessionDownloadDelegate, @unc
         case "cast.status":return try cast.status()
         case "cast.command":return try cast.command(p)
         case "proxy.speed":return NSNull()
-        case "net.request":let url=try httpURL(p.s("url"));var req=URLRequest(url:url,timeoutInterval:Double(p.n("timeoutMs",15000))/1000);req.httpMethod=p.s("method","GET");for(k,v) in p.o("headers"){req.setValue(String(describing:v),forHTTPHeaderField:k)};if !p.s("body").isEmpty{req.httpBody=Data(p.s("body").utf8)};let (d,r)=try BlockingHTTP.fetch(req);return ["status":r.statusCode,"body":try text(d)]
+        case "net.request":let url=try httpURL(p.s("url"));var req=URLRequest(url:url,timeoutInterval:Double(max(1000,min(p.n("timeoutMs",15000),60000)))/1000);req.httpMethod=p.s("method","GET");for(k,v) in p.o("headers"){req.setValue(String(describing:v),forHTTPHeaderField:k)};if !p.s("body").isEmpty{req.httpBody=Data(p.s("body").utf8)};let (d,r)=try BlockingHTTP.fetch(req,limit:32*1024*1024);return ["status":r.statusCode,"body":try text(d),"finalUrl":r.url?.absoluteString ?? url.absoluteString]
         default:throw AppleError("iOS 暂未移植接口：\(method)")
         }
     }
+    // MARK: - Shared UI network contracts (same endpoints/shape as Kotlin Core)
+    private static let configBase = "https://pub-eb04bc07615c478999ef6ea4cc366e3b.r2.dev/json/%E4%BC%98%E5%B9%95/"
+    private func jsonRequest(_ raw:String, body:JSON?=nil, referer:String="", fresh:Bool=false, limit:Int=4*1024*1024)throws->Any {
+        let url=try httpURL(raw)
+        var request=URLRequest(url:url,cachePolicy:fresh ? .reloadIgnoringLocalCacheData:.useProtocolCachePolicy,timeoutInterval:20)
+        request.setValue("application/json",forHTTPHeaderField:"Accept")
+        request.setValue("zh-CN,zh;q=0.9",forHTTPHeaderField:"Accept-Language")
+        request.setValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",forHTTPHeaderField:"User-Agent")
+        if fresh {request.setValue("no-cache, no-store, max-age=0",forHTTPHeaderField:"Cache-Control");request.setValue("no-cache",forHTTPHeaderField:"Pragma")}
+        if !referer.isEmpty {request.setValue(referer,forHTTPHeaderField:"Referer")}
+        if let body=body {request.httpMethod="POST";request.httpBody=try jsonData(body);request.setValue("application/json",forHTTPHeaderField:"Content-Type")}
+        let (data,response)=try BlockingHTTP.fetch(request,limit:limit)
+        guard (200..<300).contains(response.statusCode) else {throw AppleError("HTTP \(response.statusCode)")}
+        let rawText=try text(data).trimmingCharacters(in:.whitespacesAndNewlines).replacingOccurrences(of:"^\u{FEFF}",with:"",options:.regularExpression)
+        guard !rawText.contains("异常请求") else {throw AppleError("豆瓣接口请求受限，请稍后重试")}
+        return try decodeJSON(Data(rawText.utf8))
+    }
+    private func queryURL(_ base:String,_ values:[String:String])throws->String {
+        guard var parts=URLComponents(string:base) else {throw AppleError("无效接口地址")}
+        parts.queryItems=values.sorted{$0.key<$1.key}.map{URLQueryItem(name:$0.key,value:$0.value)}
+        guard let url=parts.url else {throw AppleError("无效查询参数")};return url.absoluteString
+    }
+    private var categoryCache:[String:(Date,JSON)] = [:]
+    private var categoryLastRequest=Date.distantPast
+    private func categoryRequest(_ url:String,body:JSON?=nil,referer:String="")throws->JSON {
+        let key=url+"\n"+(body.map{jsonString($0)} ?? "")
+        if let saved=categoryCache[key],Date().timeIntervalSince(saved.0)<90 {return saved.1}
+        let wait=1.2-Date().timeIntervalSince(categoryLastRequest);if wait>0{Thread.sleep(forTimeInterval:wait)};categoryLastRequest=Date()
+        guard let result=try jsonRequest(url,body:body,referer:referer) as? JSON else{throw AppleError("分类接口返回格式无效")}
+        if categoryCache.count>=100{categoryCache.removeAll()};categoryCache[key]=(Date(),result);return result
+    }
+    private func animeRequest(_ path:String,_ body:JSON)throws->JSON {
+        let result=try categoryRequest("https://api.anifun.cn/ac/v1/wiki/anime/"+path,body:body)
+        guard result.n("code",-1)==0 else{throw AppleError(result.s("msg","动画接口返回错误"))};return result.o("data")
+    }
+    private func categoryList(_ p:JSON)throws->JSON {
+        func str(_ key:String)->String {String(p.s(key).trimmingCharacters(in:.whitespacesAndNewlines).prefix(100))}
+        func arr(_ key:String)->[String]{str(key).components(separatedBy:",").filter{!$0.isEmpty && $0 != "全部"}}
+        let page=max(1,min(200,p.n("page",1))),type=str("type")
+        if type=="anime" {
+            let sort=["updatedAt","releaseTime","compositeScore","compositePopularity"].contains(str("sort")) ? str("sort"):"updatedAt"
+            let body:JSON=["type":"anime","countries":arr("country"),"styles":arr("style"),"years":arr("year"),"quarters":arr("quarter"),"months":[String](),"progressStatuses":str("status").components(separatedBy:",").compactMap{Int($0)},"animeKinds":arr("kind"),"keyword":"","userFollow":"全部","workCollect":"","sort":sort,"order":"desc","page":["num":page,"size":28]]
+            let data=try animeRequest("search",body),raw=data.a("list") as? [JSON] ?? []
+            let items=raw.map{ x -> JSON in ["id":x.s("moduleId")+":"+x.s("id"),"title":x.s("name"),"cover":x.s("thumbnail"),"rate":x["compositeScore"] ?? NSNull(),"subtitle":x.s("animeKind")] }
+            return ["items":items,"hasMore":raw.count==28,"page":page]
+        }
+        guard ["movie","tv"].contains(type) else{throw AppleError("未知影视分类")}
+        let sort=["S","U","T","R"].contains(str("sort")) ? str("sort"):"S",genre=str("genre"),country=str("country"),year=str("year"),kind=str("kind"),platform=str("platform")
+        let vendors=["腾讯视频":"tencent","爱奇艺":"iqiyi","优酷":"youku","哔哩哔哩":"bilibili","咪咕视频":"migu_video"],vendor=vendors[platform]
+        guard platform.isEmpty || vendor != nil else{throw AppleError("豆瓣没有该平台的筛选数据")}
+        var tags:[String]=[];let years=year.components(separatedBy:",")
+        if years.count==2,let y=Int(years[0]){tags.append(years[0]==years[1] ? years[0] : y<1960 ? "更早" : y>=2000 ? "\(y)年代":"\(y%100)年代")}
+        if !genre.isEmpty{tags.append(genre)};if !country.isEmpty{tags.append(country=="香港" ? "中国香港":country=="台湾" ? "中国台湾":country)};if type=="tv" && !kind.isEmpty{tags.append(kind)};if tags.isEmpty{tags.append(type=="tv" ? "电视剧":"豆瓣高分")}
+        let size=vendor==nil ? 20:100,start=(page-1)*size
+        do {
+            let url=try queryURL("https://m.douban.com/rexxar/api/v2/\(type)/recommend",["start":String(start),"count":String(size),"sort":sort,"tags":tags.joined(separator:","),"uncollect":"false","score_range":"0,10"])
+            let data=try categoryRequest(url,referer:type=="tv" ? "https://movie.douban.com/tv/":"https://movie.douban.com/explore")
+            guard let rows=data["items"] as? [JSON] else{throw AppleError("豆瓣列表结构异常")}
+            let items=rows.compactMap{ x -> JSON? in
+                if x.s("card")=="doulist"{return nil}
+                if let vendor=vendor,!(x.a("vendor_icons") as? [String] ?? []).contains(where:{($0 as NSString).lastPathComponent==vendor+".png"}){return nil}
+                let pic=x.o("pic"),large=pic.s("large");return ["id":x.s("id"),"title":x.s("title"),"cover":large.isEmpty ? pic.s("normal"):large,"rate":x.o("rating")["value"] ?? NSNull(),"subtitle":x.s("card_subtitle")]
+            }
+            return ["items":items,"hasMore":!rows.isEmpty && start+rows.count<data.n("total",start+rows.count),"page":page]
+        }catch{if vendor != nil || error.localizedDescription.contains("请求受限"){throw error}}
+        let url=try queryURL("https://movie.douban.com/j/new_search_subjects",["sort":sort,"range":"0,10","tags":type=="tv" ? (kind.isEmpty ? "电视剧":kind):"电影","start":String((page-1)*20),"genres":genre,"countries":country,"year_range":year])
+        let data=try categoryRequest(url,referer:"https://movie.douban.com/explore")
+        guard let rows=data["data"] as? [JSON] else{throw AppleError("豆瓣列表结构异常")}
+        let items=rows.map{ x -> JSON in ["id":x.s("id"),"title":x.s("title"),"cover":x.s("cover"),"rate":x["rate"] ?? NSNull()] }
+        return ["items":items,"hasMore":rows.count==20,"page":page]
+    }
+    private func validVersion(_ s:String)->Bool{s.range(of:"^v?[0-9]+(\\.[0-9]+)*$",options:.regularExpression) != nil}
+    private func compareVersion(_ a:String,_ b:String)->Int {
+        func parts(_ s:String)->[String]{(s.hasPrefix("v") ? String(s.dropFirst()):s).components(separatedBy:".")}
+        let x=parts(a),y=parts(b);for i in 0..<max(x.count,y.count){let l=Int64(i<x.count ? x[i]:"0") ?? 0,r=Int64(i<y.count ? y[i]:"0") ?? 0;if l != r{return l<r ? -1:1}};return 0
+    }
+    private var repositorySnapshot:[JSON]?, repositoryAt=Date.distantPast
+    private func repository(_ force:Bool)throws->[JSON] {
+        if !force,let cached=repositorySnapshot,Date().timeIntervalSince(repositoryAt)<600{return cached}
+        repositorySnapshot=nil
+        let base=Self.configBase+"index.json";var result:Any?,last:Error?
+        for url in [base+"?_youmu_refresh="+UUID().uuidString,base] {do{result=try jsonRequest(url,fresh:true);break}catch{last=error}}
+        guard let result=result else{throw last ?? AppleError("无法获取最新模块索引")}
+        let rows:[Any];if let a=result as? [Any]{rows=a}else if let obj=result as? JSON,obj.n("format",1)==1,let a=obj["modules"] as? [Any]{rows=a}else{throw AppleError("索引缺少 modules 数组")}
+        guard rows.count<=10000 else{throw AppleError("索引条目过多")}
+        var seen:[String:JSON]=[:],order:[String]=[],conflicts=Set<String>(),warnings:[String]=[]
+        for (i,value) in rows.enumerated(){guard let row=value as? JSON,let id=row["id"] as? String,let version=row["version"] as? String,id.range(of:"^[a-z0-9_-]{1,64}$",options:.regularExpression) != nil,validVersion(version) else{warnings.append("第 \(i+1) 项 ID 或版本无效");continue}
+            if let old=seen[id]{let fingerprint:(JSON)->String={r in jsonString([r.s("repo"),r.s("tag"),r.o("sha256").s("manifest.json"),r.o("sha256").s("main.js")])};if compareVersion(old.s("version"),version)==0 && fingerprint(old) != fingerprint(row){conflicts.insert(id);warnings.append("\(id) 同版本文件地址冲突")}else if compareVersion(old.s("version"),version)<0{seen[id]=row;conflicts.remove(id)};warnings.append("\(id) 重复条目")}
+            else{seen[id]=row;order.append(id)}
+        }
+        var clean=order.filter{!conflicts.contains($0)}.compactMap{seen[$0]};guard rows.isEmpty || !clean.isEmpty else{throw AppleError("仓库没有可用模块")}
+        if !clean.isEmpty && !warnings.isEmpty{clean[0]["repositoryWarnings"]=Array(warnings.prefix(100))}
+        repositorySnapshot=clean;repositoryAt=Date();return clean
+    }
+    private func repositoryState(_ force:Bool)throws->[JSON]{try repository(force).map{ row -> JSON in
+        var r=row;let installed=modules().first{$0.o("manifest").s("id")==row.s("id")};r["installed"]=installed != nil;r["hasUpdate"]=false
+        if let installed=installed{let version=installed.o("manifest").s("version"),cmp=compareVersion(version,row.s("version"));r["installedVersion"]=version;r["enabled"]=installed.b("enabled",true);r["hasUpdate"]=cmp<0;r["versionMismatch"]=cmp != 0;r["needsDowngrade"]=cmp>0};return r
+    }}
+    private func repositoryInstall(_ p:JSON,allowDowngrade:Bool,force:Bool)throws->JSON {
+        let id=p.s("id"),expected=p.s("version")
+        guard let row=try repository(force).first(where:{$0.s("id")==id}) else{throw AppleError("索引中没有该模块")}
+        let version=row.s("version");if !expected.isEmpty && compareVersion(expected,version) != 0{throw AppleError("仓库版本已变化，请刷新后确认")};if allowDowngrade && expected.isEmpty{throw AppleError("重装必须确认索引版本")}
+        if let installed=try? module(id),!allowDowngrade,compareVersion(version,installed.o("manifest").s("version"))<0{throw AppleError("请确认按索引重装旧版本")}
+        let refs=row.o("sha256")
+        func direct(_ name:String)throws->URL?{let ref=refs.s(name).trimmingCharacters(in:.whitespacesAndNewlines);if ref.isEmpty || ref.range(of:"^[0-9a-fA-F]{64}$",options:.regularExpression) != nil{return nil};let url=try httpURL(ref);guard url.fragment==nil else{throw AppleError("无效模块文件地址")};return url}
+        let mfURL=try direct("manifest.json"),jsURL=try direct("main.js"),repo=row.s("repo"),tag=row.s("tag")
+        let bases:[String];if mfURL != nil && jsURL != nil{bases=[""]}else{guard repo.range(of:"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",options:.regularExpression) != nil,tag.range(of:"^[A-Za-z0-9_.-]+$",options:.regularExpression) != nil,!repo.components(separatedBy:"/").contains(".."),tag != ".." else{throw AppleError("仓库地址无效")};bases=["https://fastly.jsdelivr.net/gh/\(repo)@\(tag)/","https://raw.githubusercontent.com/\(repo)/\(tag)/","https://cdn.jsdelivr.net/gh/\(repo)@\(tag)/"]}
+        func download(_ name:String,_ url:URL?,_ base:String,_ limit:Int)throws->Data{
+            let raw=url?.absoluteString ?? base+name;var request=URLRequest(url:try httpURL(raw),cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:20);request.setValue("no-cache",forHTTPHeaderField:"Cache-Control")
+            let (bytes,response)=try BlockingHTTP.fetch(request,limit:limit);guard (200..<300).contains(response.statusCode) else{throw AppleError("HTTP \(response.statusCode): \(name)")}
+            let hash=refs.s(name);if url==nil && !hash.isEmpty{let actual=SHA256.hash(data:bytes).map{String(format:"%02x",$0)}.joined();guard actual.lowercased()==hash.lowercased() else{throw AppleError("\(name) SHA-256 校验失败")}};return bytes
+        }
+        var last:Error?;for base in bases{do{
+            let data=try download("manifest.json",mfURL,base,1024*1024);guard let mf=try decodeJSON(data) as? JSON,mf.s("id")==id,validVersion(mf.s("version")),compareVersion(mf.s("version"),version)==0 else{throw AppleError("索引与清单 ID 或版本不一致")}
+            let js=try text(download("main.js",jsURL,base,8*1024*1024));guard !js.trimmingCharacters(in:.whitespacesAndNewlines).hasPrefix("<") else{throw AppleError("main.js 返回网页而非规则")};return try install(mf,js)
+        }catch{last=error}}
+        throw last ?? AppleError("安装模块失败")
+    }
+    private func remoteConfig()throws->JSON {
+        guard let data=try jsonRequest(Self.configBase+"app.json",fresh:true,limit:512*1024) as? JSON else{throw AppleError("公告配置无效")}
+        let update=data.o("update"),url=update.s("iosUrl"),valid=(try? httpURL(url))?.scheme=="https",version="1.0.7"
+        return ["currentVersion":version,"notice":data.o("notice"),"update":update,"url":valid ? url:"","newer":valid && validVersion(update.s("version")) && compareVersion(update.s("version"),version)>0,"direct":false]
+    }
+    private func liveChecked(_ p:JSON,_ id:String)throws->JSON {
+        let name=p.s("name").trimmingCharacters(in:.whitespacesAndNewlines),url=p.s("url").trimmingCharacters(in:.whitespacesAndNewlines),content=p.s("text")
+        guard !name.isEmpty,name.count<=160,(!url.isEmpty) != (!content.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty),content.utf8.count<=8*1024*1024,url.count<=8192 else{throw AppleError("直播源名称或数据无效")}
+        if !url.isEmpty{_ = try httpURL(url)};return ["id":id,"name":name,"url":url,"text":content]
+    }
+    private func liveSame(_ a:JSON,_ b:JSON)->Bool{!a.s("url").isEmpty ? a.s("url")==b.s("url"):b.s("url").isEmpty && a.s("text")==b.s("text")}
+    private func livePersist(_ rows:[JSON])throws->[JSON]{guard rows.count<=500,try jsonData(rows).count<=8*1024*1024-1024 else{throw AppleError("直播源总量超过限制")};try save("live-sources",rows);return rows}
+    private func liveImport(_ data:Data)throws->[JSON]{guard data.count<=8*1024*1024,let root=try decodeJSON(data) as? JSON,root.s("format")=="youmu-live-sources",root.n("schema")==1,let incoming=root["sources"] as? [JSON],(1...500).contains(incoming.count) else{throw AppleError("直播源备份格式无效")};var rows=list("live-sources");for raw in incoming{let checked=try liveChecked(raw,"user-"+UUID().uuidString.lowercased());if !rows.contains(where:{liveSame($0,checked)}){rows.append(checked)}};return try livePersist(rows)}
+    private func liveExport(_ p:JSON)throws->JSON{let ids=p.a("ids") as? [String] ?? [],rows=list("live-sources").filter{ids.contains($0.s("id"))};guard !rows.isEmpty else{throw AppleError("请选择自定义直播源")};return ["format":"youmu-live-sources","schema":1,"sources":rows]}
     private func fetchDanmaku(_ p:JSON)throws->[JSON]{
         let id=p.s("source");guard let m=try? module(id),m.b("enabled",true),m.o("manifest").a("capabilities").contains(where:{($0 as? String)=="danmaku"})else{return []}
         let episode=p.n("episode",1),title=p.s("title");let task:JSON=["dramaId":p.s("dramaId"),"chapter":p.o("chapter"),"title":title,"dramaTitle":title,"source":id,"index":episode,"episode":episode]

@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)][string]$Dir,
-    [string]$Version = '1.0.6',
+    [string]$Version = '1.0.7',
     [int]$DesktopShortcut = 1,
     [int]$MenuShortcut = 1
 )

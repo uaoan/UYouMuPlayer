@@ -1,0 +1,5 @@
+PASS repository validation, version selection, installed state
+PASS repository direct manifest/script install, identity and version checks
+PASS movie/TV/anime category data, pagination and animation filters
+PASS live source save/export/delete/import data contracts
+PASS announcement and iOS update configuration

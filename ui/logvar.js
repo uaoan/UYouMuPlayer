@@ -23,44 +23,114 @@ var LogVar = (function(){
     });});
   }
   function settingsPanel(ctx,onChange){
-    var body=el('<div class="lv-panel"><div class="lv-card"><label class="lv-toggle"><strong>开启弹幕匹配</strong><input type="checkbox" class="lv-enabled"></label><div class="ps-note">优先显示视频源原弹幕；没有原弹幕时自动按影视名及集数匹配。手动选择优先。</div><label class="lv-toggle"><span>同时搜索弹弹Play</span><input type="checkbox" class="lv-dual"></label></div><div class="lv-card"><strong>本地运行环境 · Node + LogVar</strong><div class="lv-status" aria-live="polite">正在检查…</div><progress class="lv-progress" max="100" hidden></progress><div class="lv-transfer"></div><div class="lv-actions"><button class="btn lv-download">下载并安装</button><button class="btn lv-reinstall" hidden>重新安装 / 更新</button><button class="btn lv-cancel" hidden>取消下载</button><button class="btn lv-start">启动服务</button><button class="btn lv-stop">停止服务</button></div><div class="ps-note lv-node"></div><button class="btn lv-diagnostic">复制运行诊断</button><div class="ps-note">自动读取官方依赖清单，按设备架构下载两个压缩包并分别校验 SHA-256。</div></div><div class="lv-card"><strong>服务连接</strong><div class="ps-note">留空使用本机 127.0.0.1:9321；也可连接你信任的远程 LogVar 服务。</div><input class="lv-remote" placeholder="https://你的 LogVar 地址" type="url"><input class="lv-token" placeholder="自定义 TOKEN（默认留空）" type="password"><button class="btn lv-save">保存连接</button></div><div class="lv-card lv-current" hidden><strong>当前影视匹配</strong><div class="lv-current-info"></div><div class="lv-match-actions"><button class="btn lv-match"><span class="lv-action-icon">'+icon("search")+'</span><span class="lv-action-copy"><strong>搜索并选择弹幕</strong><small>查找影视 · 选择剧集与弹幕来源</small></span><span aria-hidden="true">›</span></button><div class="lv-match-secondary"><button class="btn lv-original"><strong>恢复原弹幕</strong><small>使用视频源自带弹幕</small></button><button class="btn lv-auto"><strong>恢复自动匹配</strong><small>按影视和集数智能匹配</small></button></div></div></div></div>');
+    var body=el('<div class="lv-panel lv-panel-v2">'+
+      '<section class="lv-card lv-current" hidden>'+
+        '<div class="lv-current-head"><span class="lv-current-ico">'+icon("film")+'</span><div><strong>当前影视匹配</strong><small>当前播放的影视与弹幕来源</small></div></div>'+
+        '<div class="lv-current-info"></div>'+
+        '<div class="lv-match-actions"><button type="button" class="btn lv-match"><span class="lv-action-icon">'+icon("search")+'</span><span class="lv-action-copy"><strong>搜索并选择弹幕</strong><small>查找影视 · 选择剧集与弹幕来源</small></span><span class="lv-action-arrow" aria-hidden="true">'+icon("chevRight")+'</span></button><div class="lv-match-secondary"><button type="button" class="btn lv-original"><strong>恢复原弹幕</strong><small>使用视频源自带弹幕</small></button><button type="button" class="btn lv-auto"><strong>恢复自动匹配</strong><small>按影视和集数智能匹配</small></button></div></div>'+
+      '</section>'+
+      '<section class="lv-card lv-hero">'+
+        '<span class="lv-hero-icon">'+icon("danmaku")+'</span>'+
+        '<div class="lv-hero-copy"><strong>开启弹幕匹配</strong><small>优先显示视频源原弹幕；没有原弹幕时，自动按影视名和集数匹配。</small></div>'+
+        '<label class="lv-switch" title="开启弹幕匹配"><input type="checkbox" class="lv-enabled" aria-label="开启弹幕匹配"><span class="lv-switch-track"><i></i></span></label>'+
+      '</section>'+
+      '<section class="lv-card lv-option-card">'+
+        '<div class="lv-option-copy"><strong>同时搜索弹弹Play</strong><small>多个备用弹幕来源，匹配更全</small></div>'+
+        '<label class="lv-switch lv-switch-sm" title="同时搜索弹弹Play"><input type="checkbox" class="lv-dual" aria-label="同时搜索弹弹Play"><span class="lv-switch-track"><i></i></span></label>'+
+      '</section>'+
+      '<section class="lv-card lv-runtime">'+
+        '<div class="lv-runtime-head"><div class="lv-runtime-title"><span class="lv-runtime-ico">'+icon("cpu")+'</span><div><strong>本地运行环境</strong><small>检测 Node.js 与 LogVar 是否已下载到本机</small></div></div><span class="lv-overall" data-state="checking">检测中</span></div>'+
+        '<div class="lv-status" aria-live="polite">正在检查本地运行环境…</div>'+
+        '<div class="lv-deps">'+
+          '<div class="lv-dep"><span class="lv-dep-ico">'+icon("download")+'</span><div class="lv-dep-copy"><strong>Node.js</strong><small class="lv-node-detail">检测中…</small></div><span class="lv-dep-state lv-node-state" data-state="checking">检测中</span></div>'+
+          '<div class="lv-dep"><span class="lv-dep-ico">'+icon("danmaku")+'</span><div class="lv-dep-copy"><strong>LogVar</strong><small class="lv-logvar-detail">检测中…</small></div><span class="lv-dep-state lv-logvar-state" data-state="checking">检测中</span></div>'+
+        '</div>'+
+        '<div class="lv-progress-card" hidden><div class="lv-progress-head"><span class="lv-progress-label">正在下载运行环境…</span><span class="lv-progress-pct"></span></div><progress class="lv-progress" max="100" value="0"></progress><div class="lv-transfer"></div></div>'+
+        '<div class="lv-actions"><button type="button" class="btn btn-primary lv-download">'+icon("download")+'<span>在线下载</span></button><button type="button" class="btn lv-reinstall" hidden>'+icon("refresh")+'<span>重新安装 / 更新</span></button><button type="button" class="btn lv-cancel" hidden>取消下载</button><button type="button" class="btn btn-primary lv-start" hidden>'+icon("play")+'<span>启动服务</span></button><button type="button" class="btn lv-stop" hidden>停止服务</button><button type="button" class="btn icon-btn lv-refresh" title="重新检测" aria-label="重新检测本地环境">'+icon("refresh")+'</button></div>'+
+        '<div class="lv-runtime-foot"><span class="lv-node"></span><button type="button" class="lv-diag-link lv-diagnostic">复制诊断</button></div>'+
+      '</section>'+
+      '<div class="lv-hint">'+icon("info")+'<span>没有检测到 Node.js 或 LogVar 时，点击“在线下载”会自动获取并安装；完成后自动启动本地弹幕服务。</span></div>'+
+    '</div>');
     var q=function(sel){return body.querySelector(sel);},closed=false,timer=0,busy=false,config=null,startPending=false,lastNote="",lastNoteAt=0,lastStatus=null;
     body.prepend(q(".lv-current"));
     var lastPhase=null;
-    var sh=sheet({title:"弹幕配置 · LogVar",body:body,unanchored:true,center:true,onClose:function(){closed=true;clearTimeout(timer);}});
+    var sh=sheet({title:"弹幕配置",body:body,unanchored:true,center:true,onClose:function(){closed=true;clearTimeout(timer);}});
+    sh.root.classList.add("lv-settings-sheet");
     function note(msg){var now=Date.now();if(!closed&&(msg!==lastNote||now-lastNoteAt>3500)){lastNote=msg;lastNoteAt=now;toast(msg);}}
-    function startService(force){if(startPending||closed)return;startPending=true;q(".lv-start").disabled=true;call("logvar.start",{force:!!force}).then(function(){if(force)note("服务连接已准备");change();},function(e){if(!closed)q(".lv-status").textContent=e.message;}).finally(function(){startPending=false;if(lastStatus)draw(lastStatus);});}
+    function startService(force){if(startPending||closed)return;startPending=true;q(".lv-start").disabled=true;call("logvar.start",{force:!!force}).then(function(){if(force)note("已启动本地弹幕服务");change();},function(e){if(!closed)q(".lv-status").textContent=e.message;}).finally(function(){startPending=false;if(lastStatus)draw(lastStatus);});}
     function change(){if(onChange)onChange();}
     function cfg(p){return call("logvar.configure",p).then(function(c){config=c;renderConfig();change();return c;}).catch(function(e){note(e.message);if(config)renderConfig();throw e;});}
-    function renderConfig(){q(".lv-enabled").checked=config.enabled;q(".lv-dual").checked=config.dual;q(".lv-remote").value=config.remote||"";q(".lv-token").value=config.token||"";}
-    function draw(s){if(closed)return;lastStatus=s;var previous=lastPhase;lastPhase=s.phase;if(previous&&previous!=="installed"&&s.phase==="installed"&&config&&config.enabled){change();}var active=["resolving","downloading","extracting","canceling"].includes(s.phase),p=q(".lv-progress");q(".lv-status").textContent=({resolving:"正在获取依赖清单…",downloading:"正在下载…",extracting:"正在校验并解压…",canceling:"正在取消…",canceled:"已取消，可重新下载",error:"安装失败："+s.error,installed:!s.installed?"运行库缺失，请重新下载":s.nodeAvailable===false?"依赖已下载 · APK 启动器缺失":"运行时已安装"})[s.phase]||(s.installed?(s.nodeAvailable===false?"依赖已下载 · APK 启动器缺失":"运行时已安装"):"尚未安装运行时");if(active&&s.componentIndex)q(".lv-status").textContent="第 "+s.componentIndex+" / 2 项 · "+(s.component==="node"?"Node.js":"LogVar")+" · "+q(".lv-status").textContent;if(s.running)q(".lv-status").textContent+=" · 本地服务端口已就绪";else if(s.starting)q(".lv-status").textContent+=" · 正在启动";if(s.serviceError)q(".lv-status").textContent+=" · "+s.serviceError;
-      p.hidden=!active;if(s.percent==null)p.removeAttribute("value");else p.value=s.percent;
-      q(".lv-transfer").textContent=active?bytes(s.received)+" / "+bytes(s.total)+" · "+(s.percent==null?"百分比未知":s.percent.toFixed(1)+"%")+" · "+bytes(s.speed)+"/s":"";
-      q(".lv-download").hidden=s.installed||active;q(".lv-reinstall").hidden=!s.installed||active;q(".lv-cancel").hidden=!active;q(".lv-cancel").disabled=s.phase==="canceling";q(".lv-start").disabled=startPending||s.starting||active||(!(config&&config.remote)&&(!s.installed||s.nodeAvailable===false||s.launchReady===false));q(".lv-stop").disabled=!s.running&&!s.starting;
-      q(".lv-node").textContent=(s.abi?"设备架构："+s.abi+" · ":"")+(s.nodeVersion?(s.usesBundledNode?"已下载 Node ":"Node ")+s.nodeVersion+" / LogVar "+s.logvarVersion+" · ":"")+(s.usesBundledNode?"APK 启动器加载的 Node："+(s.bundledNodeVersion||"版本待启动检测")+" · ":"")+(s.nodeAvailable?"Node 启动器存在（启动时实际检测）":s.platform==="android"&&s.usesBundledNode?"此 APK 未包含 Node 启动器；请安装完整新版 APK。重新下载依赖无法补齐 APK 内的文件。":s.installed?"Node 不可执行，请重新安装。":"安装时自动获取对应平台的 Node 与 LogVar。");
-
+    function renderConfig(){if(!config)return;q(".lv-enabled").checked=!!config.enabled;q(".lv-dual").checked=!!config.dual;}
+    function setDep(stateEl,detailEl,state,label,detail){stateEl.dataset.state=state;stateEl.textContent=label;detailEl.textContent=detail;}
+    function draw(s){if(closed)return;lastStatus=s;var previous=lastPhase;lastPhase=s.phase;if(previous&&previous!=="installed"&&s.phase==="installed"&&config&&config.enabled){change();}
+      var active=["resolving","downloading","extracting","canceling"].includes(s.phase);
+      var installed=!!s.installed;
+      var nodeErr=!!s.usesBundledNode&&s.nodeAvailable===false;
+      var nodeDone=installed||(active&&Number(s.componentIndex)>=2);
+      var logvarDone=installed;
+      var running=!!s.running,starting=!!s.starting;
+      var overallText=active?(s.phase==="extracting"?"处理中":s.phase==="resolving"?"准备中":"下载中"):s.phase==="error"?"安装失败":running?"运行中":starting?"启动中":installed?(nodeErr?"组件缺失":"已就绪"):"未安装";
+      var overallState=active?"busy":s.phase==="error"?"error":running||starting?"ok":installed?(nodeErr?"warn":"ok"):"idle";
+      var ob=q(".lv-overall");ob.textContent=overallText;ob.dataset.state=overallState;
+      var statusText="";
+      if(active){var compName=s.component==="node"?"Node.js":s.component==="logvar"?"LogVar":"";statusText=(s.phase==="resolving"?"正在获取依赖清单…":s.phase==="extracting"?"正在校验并解压"+(compName?" "+compName:"")+"…":s.phase==="canceling"?"正在取消下载…":"正在下载 "+(compName||"运行环境")+"…")+(compName?" · 第 "+(s.componentIndex||1)+" / 2 项":"");}
+      else if(s.phase==="error")statusText="安装失败："+(s.error||"请重试");
+      else if(s.phase==="canceled")statusText="已取消下载，可重新在线下载";
+      else if(installed&&nodeErr)statusText="依赖已下载，但当前 APK 缺少 Node 启动器，请安装完整新版 APK";
+      else if(installed)statusText=running?"本地服务运行中 · 127.0.0.1:9321":starting?"正在启动本地服务…":"本地运行环境已就绪";
+      else statusText="尚未检测到本地运行环境，点击“在线下载”即可自动安装";
+      if(s.serviceError&&!active&&installed&&!running)statusText+=" · "+s.serviceError;
+      q(".lv-status").textContent=statusText;
+      var ns=q(".lv-node-state"),nd=q(".lv-node-detail");
+      if(active&&s.component==="node"){var pct=s.percent==null?null:s.percent.toFixed(0);setDep(ns,nd,"busy",s.phase==="extracting"?"解压中":pct!=null?pct+"%":"下载中","正在"+(s.phase==="extracting"?"解压 Node.js ":"下载 Node.js ")+(s.received>0?bytes(s.received)+(s.total>0?" / "+bytes(s.total):""):""));}
+      else if(nodeErr){setDep(ns,nd,"error","缺失","当前 APK 未包含 Node 启动器，请安装完整新版 APK");}
+      else if(nodeDone){setDep(ns,nd,"ok","已就绪",s.nodeVersion?"版本 "+s.nodeVersion+(s.usesBundledNode&&s.bundledNodeVersion?" · 运行中 "+s.bundledNodeVersion:""):"已下载到本地");}
+      else if(active){setDep(ns,nd,"busy","等待中","准备下载 Node.js…");}
+      else {setDep(ns,nd,"idle","未检测到","尚未下载 Node.js，可在线下载");}
+      var ls=q(".lv-logvar-state"),ld=q(".lv-logvar-detail");
+      if(active&&s.component==="logvar"){var pct2=s.percent==null?null:s.percent.toFixed(0);setDep(ls,ld,"busy",s.phase==="extracting"?"解压中":pct2!=null?pct2+"%":"下载中","正在"+(s.phase==="extracting"?"解压 LogVar ":"下载 LogVar ")+(s.received>0?bytes(s.received)+(s.total>0?" / "+bytes(s.total):""):""));}
+      else if(logvarDone){setDep(ls,ld,"ok","已就绪",s.logvarVersion?"版本 "+s.logvarVersion:"已下载到本地");}
+      else if(active){setDep(ls,ld,"busy","等待中","等待 Node.js 下载完成");}
+      else {setDep(ls,ld,"idle","未检测到","尚未下载 LogVar，可在线下载");}
+      var pc=q(".lv-progress-card");pc.hidden=!active;var p=q(".lv-progress");
+      if(active){q(".lv-progress-label").textContent=s.phase==="resolving"?"正在获取依赖清单…":s.phase==="extracting"?"正在校验并解压"+(s.component==="logvar"?" LogVar":" Node.js")+"…":s.phase==="canceling"?"正在取消…":"正在下载"+(s.component==="logvar"?" LogVar":" Node.js")+"…";q(".lv-progress-pct").textContent=s.percent==null?"":s.percent.toFixed(0)+"%";if(s.percent==null)p.removeAttribute("value");else p.value=s.percent;q(".lv-transfer").textContent=s.received>0?bytes(s.received)+" / "+bytes(s.total)+(s.speed>0?" · "+bytes(s.speed)+"/s":""):"";}
+      else {q(".lv-transfer").textContent="";}
+      q(".lv-download").hidden=installed||active;q(".lv-download").disabled=nodeErr||startPending;
+      q(".lv-reinstall").hidden=!installed||active;q(".lv-reinstall").disabled=startPending;
+      q(".lv-cancel").hidden=!active;q(".lv-cancel").disabled=s.phase==="canceling";
+      q(".lv-start").hidden=!installed||running||active;q(".lv-start").disabled=startPending||starting||active||nodeErr||s.launchReady===false;
+      q(".lv-stop").hidden=!(running||starting);q(".lv-stop").disabled=!running&&!starting;
+      q(".lv-node").textContent=(s.abi?"架构 "+s.abi+" · ":"")+(s.nodeVersion?"Node "+s.nodeVersion+" / LogVar "+(s.logvarVersion||""):"尚未安装运行时");
     }
     function poll(){if(closed)return;call("logvar.status").then(draw,function(e){if(!closed)q(".lv-status").textContent=e.message;}).finally(function(){if(!closed)timer=setTimeout(poll,500);});}
-    function download(){confirmDlg({title:"下载 LogVar 运行时",body:"将从新的 R2 依赖清单读取下载地址，下载适配本机的 Node.js 和 LogVar，校验、解压后运行服务。仅在信任该来源时继续。",okText:"下载并安装",cancelText:"取消"}).then(function(ok){if(ok)call("logvar.download").then(draw,function(e){note(e.message);});});}
-    q(".lv-enabled").onchange=function(){var on=this.checked;cfg({enabled:on}).then(function(c){if(on)call("logvar.status").then(function(s){if(!c.remote&&!s.installed){if(!["resolving","downloading","extracting","canceling"].includes(s.phase))download();}else if(c.remote||s.nodeAvailable!==false&&s.launchReady!==false)startService(false);});}).catch(function(){});};
+    function download(){if(closed)return;note("开始下载本地运行环境…");call("logvar.download").then(draw,function(e){note(e.message);});}
+    q(".lv-enabled").onchange=function(){var on=this.checked;cfg({enabled:on}).then(function(){if(!on)return;call("logvar.status").then(function(s){if(!s.installed){if(!["resolving","downloading","extracting","canceling"].includes(s.phase))download();}else if(s.nodeAvailable!==false&&s.launchReady!==false)startService(false);});}).catch(function(){});};
     q(".lv-dual").onchange=function(){cfg({dual:this.checked}).catch(function(){});};
-    q(".lv-save").onclick=function(){cfg({remote:q(".lv-remote").value,token:q(".lv-token").value}).then(function(){note("连接已保存");}).catch(function(){});};
-    q(".lv-diagnostic").onclick=function(){var s=lastStatus||{};var report=["LogVar 本地服务诊断", "平台："+(s.platform||"未知"), "架构："+(s.abi||"未知"),"依赖已下载："+!!s.installed,"Node 启动器存在："+!!s.nodeAvailable,"下载 Node："+(s.nodeVersion||"未知"),"启动器加载的 Node："+(s.bundledNodeVersion||"未知"),"服务运行："+!!s.running,q(".lv-status").textContent,q(".lv-node").textContent].join("\n");call("device.copy",{text:report}).then(function(){note("运行诊断已复制");},function(e){note(e.message);});};
+    q(".lv-refresh").onclick=function(){if(closed)return;clearTimeout(timer);q(".lv-status").textContent="正在重新检测本地运行环境…";poll();};
+    q(".lv-diagnostic").onclick=function(){var s=lastStatus||{};var report=["LogVar 本地服务诊断","平台："+(s.platform||"未知"),"架构："+(s.abi||"未知"),"依赖已下载："+!!s.installed,"Node 启动器存在："+!!s.nodeAvailable,"下载 Node："+(s.nodeVersion||"未知"),"启动器加载的 Node："+(s.bundledNodeVersion||"未知"),"服务运行："+!!s.running,q(".lv-status").textContent,q(".lv-node").textContent].join("\n");call("device.copy",{text:report}).then(function(){note("运行诊断已复制");},function(e){note(e.message);});};
     q(".lv-download").onclick=download;q(".lv-reinstall").onclick=download;q(".lv-cancel").onclick=function(){call("logvar.cancel").then(draw,function(e){note(e.message);});};
-    q(".lv-start").onclick=function(){startService(true);};q(".lv-stop").onclick=function(){call("logvar.stop").then(function(){note("已请求停止本应用启动的服务");},function(e){note(e.message);});};
+    q(".lv-start").onclick=function(){startService(true);};q(".lv-stop").onclick=function(){call("logvar.stop").then(function(){note("已停止本地弹幕服务");},function(e){note(e.message);});};
     function current(){if(!ctx)return;call("logvar.match",{key:ctx.key}).then(function(r){if(!closed)q(".lv-current-info").textContent=ctx.title+" · 第 "+ctx.episode+" 集\n"+(r&&r.mode==="original"?"优先原弹幕":r&&r.work?"已匹配："+providerName(r.work.provider)+" · "+r.work.title:"自动匹配")+(ctx.label?"\n当前显示："+ctx.label():"");});}
     function saveMatch(v){if(busy)return Promise.reject(new Error("正在保存，请稍后重试"));busy=true;return call("logvar.match",{key:ctx.key,value:v}).then(function(){current();change();note("已更新弹幕匹配");},function(e){note(e.message);throw e;}).finally(function(){busy=false;});}
     if(ctx){q(".lv-current").hidden=false;q(".lv-original").onclick=function(){saveMatch({mode:"original"}).catch(function(){});};q(".lv-auto").onclick=function(){saveMatch(null).catch(function(){});};q(".lv-match").onclick=function(){if(!config||!config.enabled){note("请先开启弹幕匹配");return;}matchPanel(ctx,config,saveMatch);};current();}
-    call("logvar.settings").then(function(c){if(closed)return;config=c;renderConfig();poll();},function(e){note(e.message);});
+    call("logvar.settings").then(function(c){if(closed)return;config=c;renderConfig();function go(){if(closed)return;poll();}if(c.remote||c.token){call("logvar.configure",{remote:"",token:""}).then(function(n){if(closed)return;config=n;renderConfig();},function(){}).finally(go);}else go();},function(e){note(e.message);});
     return sh;
   }
   function matchPanel(ctx,c,save){
-    var body=el('<div class="lv-panel lv-match-modern"><div class="lvm-hero"><div class="lvm-emblem" aria-hidden="true">'+icon("search")+'</div><div class="lvm-hero-copy"><small>弹幕匹配中心</small><strong class="lvm-title"></strong><span class="lvm-now"></span></div><span class="lvm-badge">跨集记忆</span></div><div class="lvm-steps"><span class="active">01 搜索作品</span><span>02 选择剧集</span><span>03 确认应用</span></div><div class="lv-search lvm-search"><input class="lv-query" placeholder="搜索影视名称" aria-label="影视名称"><button class="btn lv-go">'+icon("search")+' 搜索</button></div><div class="lvm-toolbar"><button class="btn lvm-back" hidden>‹ 返回结果</button><strong class="lvm-section">影视搜索结果</strong><span class="lvm-count"></span></div><div class="lv-match-note" role="status" aria-live="polite"></div><div class="lv-results"><div class="lvm-search-results"></div><div class="lvm-detail-results" hidden></div></div><div class="lvm-confirm" hidden><div><strong class="lvm-selected"></strong><small class="lvm-selected-stats" role="status" aria-live="polite"></small><small>确认后替换本集弹幕，后续剧集沿用此匹配。</small></div><button class="btn lvm-apply">应用匹配</button></div></div>'),q=function(s){return body.querySelector(s);},rev=0,applyRev=0,closed=false,selected=null,view="search",sh=sheet({title:"匹配弹幕",body:body,unanchored:true,center:true,onBack:backToResults,onClose:function(){closed=true;rev++;applyRev++;cancelRender();stopStats();if(posterObserver)posterObserver.disconnect();sh.body.removeEventListener("scroll",onScroll);}});
+    var body=el('<div class="lv-panel lv-match-modern lv-match-v2">'+
+      '<div class="lvm-top"><div class="lvm-now-card"><span class="lvm-now-badge">'+icon("play")+' 正在匹配</span><strong class="lvm-title"></strong><span class="lvm-now"></span></div></div>'+
+      '<div class="lvm-steps" aria-label="匹配步骤"><span class="active"><i>1</i>选择作品</span><span><i>2</i>选择剧集</span><span><i>3</i>确认应用</span></div>'+
+      '<div class="lvm-searchbox"><span class="lvm-search-ico" aria-hidden="true">'+icon("search")+'</span><input class="lv-query" placeholder="输入影视名称搜索弹幕" aria-label="影视名称"><button type="button" class="lv-go"><span>搜索</span>'+icon("search")+'</button></div>'+
+      '<div class="lvm-headbar"><button type="button" class="lvm-back" hidden>'+icon("back")+'<span>返回搜索结果</span></button><div class="lvm-heading"><strong class="lvm-section">影视搜索结果</strong><span class="lvm-count"></span></div></div>'+
+      '<div class="lv-match-note" role="status" aria-live="polite" hidden></div>'+
+      '<div class="lv-results"><div class="lvm-search-results"></div><div class="lvm-detail-results" hidden></div></div>'+
+      '<div class="lvm-confirm" hidden><div class="lvm-confirm-copy"><span class="lvm-confirm-tag">'+icon("check")+' 已选择</span><strong class="lvm-selected"></strong><small class="lvm-selected-stats" role="status" aria-live="polite"></small><small class="lvm-confirm-note">确认后替换本集弹幕，后续剧集沿用此匹配。</small></div><button type="button" class="lvm-apply"><span>应用匹配</span>'+icon("check")+'</button></div>'+
+    '</div>'),q=function(s){return body.querySelector(s);},rev=0,applyRev=0,closed=false,selected=null,view="search",sh=sheet({title:"搜索并选择弹幕",body:body,unanchored:true,center:true,onBack:backToResults,onClose:function(){closed=true;rev++;applyRev++;cancelRender();stopStats();if(posterObserver)posterObserver.disconnect();sh.body.removeEventListener("scroll",onScroll);}});
     sh.root.classList.add("lv-match-sheet");q(".lv-query").value=ctx.title;q(".lvm-title").textContent=ctx.title;q(".lvm-now").textContent="当前播放 · 第 "+ctx.episode+" 集";
     function valid(r){return !closed&&r===rev;}
     function step(n){body.querySelectorAll(".lvm-steps span").forEach(function(x,i){x.classList.toggle("active",i===n);x.classList.toggle("done",i<n);});}
     function message(text){q(".lv-match-note").textContent=text||"";q(".lv-match-note").hidden=!text;}
-    function btn(label,sub,fn,tag){var b=el('<button class="lv-result"><span class="lvm-result-icon" aria-hidden="true"></span><span class="lvm-result-copy"><strong></strong><small></small></span><span class="lvm-result-arrow" aria-hidden="true">›</span></button>');b.querySelector(".lvm-result-icon").textContent=tag||"▶";b.querySelector("strong").textContent=label;b.querySelector("small").textContent=sub;b.onclick=fn;return b;}
+    function btn(label,sub,fn,tag){var b=el('<button type="button" class="lv-result"><span class="lvm-result-icon" aria-hidden="true"></span><span class="lvm-result-copy"><strong></strong><small></small></span><span class="lvm-result-arrow" aria-hidden="true">'+icon("chevRight")+'</span></button>');b.querySelector(".lvm-result-icon").textContent=tag||"▶";b.querySelector("strong").textContent=label;b.querySelector("small").textContent=sub;b.onclick=fn;return b;}
     function poster(url){var box=el('<span class="lvm-poster"></span>');box.innerHTML=coverImg(url,"","").replace(' src="',' data-lv-src="');var img=box.querySelector("img");if(img){if(posterObserver)posterObserver.observe(img);else loadPoster(img);}return box;}
     function number(v){return v!==null&&v!==undefined&&String(v).trim()!==""&&Number.isFinite(Number(v))&&Number(v)>=0?Number(v):null;}
     function duration(v){var n=number(v);if(n===null||n<=0)return "时长未知";n=Math.floor(n);var h=Math.floor(n/3600),m=Math.floor(n%3600/60),sec=String(n%60).padStart(2,"0");return (h?h+":"+String(m).padStart(2,"0"):String(m))+":"+sec;}

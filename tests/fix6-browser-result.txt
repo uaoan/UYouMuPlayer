@@ -1,0 +1,12 @@
+PASS windows cover route with original query
+PASS windows global gesture opacity setting
+PASS windows notice image width, context menu, real canvas PNG sent to save bridge
+PASS windows update image and single-star syntax
+PASS windows live source switching, current-source search, direct player route
+PASS windows in-player shared opacity and computed style
+PASS android cover route with original query
+PASS android global gesture opacity setting
+PASS android notice image width, context menu, real canvas PNG sent to save bridge
+PASS android update image and single-star syntax
+PASS android live source switching, current-source search, direct player route
+PASS android in-player shared opacity and computed style

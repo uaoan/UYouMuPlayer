@@ -101,7 +101,7 @@ class ModuleRuntime(private val store: Store, private val modules: ModuleStore) 
         val text = call(moduleId, fn, args, knownIds)
         if (text == "null" || text.isBlank()) return null
         return when {
-            text.trimStart().startsWith("{") -> JSONObject(text)
+            text.trimStart().startsWith("{") -> JSONObject(text).let { if(fn=="resolveMedia") LoopbackMedia.normalize(it) else it }
             text.trimStart().startsWith("[") -> JSONArray(text)
             else -> org.json.JSONTokener(text).nextValue()
         }

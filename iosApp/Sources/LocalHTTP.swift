@@ -89,7 +89,7 @@ final class LocalHTTP {
         // Images requested by the shared UI's px() helper. No arbitrary local-file reads.
         let q=(parts.queryItems ?? []).reduce(into:[String:String]()){$0[$1.name]=$1.value}
         if castPeer==nil,path=="/p",q["t"]==token,q["img"]=="1",let raw=q["u"],let url=try? httpURL(unb64(raw)){
-            var req=URLRequest(url:url,timeoutInterval:15);if let r=q["r"],let ref=try? httpURL(unb64(r)){req.setValue(ref.absoluteString,forHTTPHeaderField:"Referer")}
+            var req=URLRequest(url:url,timeoutInterval:15);req.setValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",forHTTPHeaderField:"User-Agent");if let r=q["r"],let ref=try? httpURL(unb64(r)){req.setValue(ref.absoluteString,forHTTPHeaderField:"Referer")}
             URLSession.shared.dataTask(with:req){[weak self] data,response,error in
                 guard let self=self else{c.cancel();return};guard error==nil,let res=response as? HTTPURLResponse,(200..<300).contains(res.statusCode),let data=data,data.count<=12*1024*1024,let mime=res.mimeType,mime.hasPrefix("image/"),mime != "image/svg+xml" else{self.notFound(c);return}
                 self.respond(c,"200 OK",mime,data,head:head)

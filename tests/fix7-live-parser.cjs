@@ -1,0 +1,11 @@
+const fs=require('fs'),vm=require('vm'),assert=require('node:assert/strict'),path=require('path');
+const ctx=vm.createContext({URL});
+vm.runInContext(fs.readFileSync(path.resolve(__dirname,'../ui/live.js'),'utf8').split('/* Read-only published defaults')[0],ctx);
+const parse=(text,base)=>vm.runInContext('parseLivePlaylist('+JSON.stringify(text)+','+JSON.stringify(base)+')',ctx);
+const rows=parse('#EXTM3U\n#EXTINF:-1 tvg-name="副标题" group-title="分组" tvg-logo="logo.png",一个很长的频道标题\n#EXTVLCOPT:http-user-agent=fixture\nstream.m3u8','https://example.invalid/path/list.m3u');
+assert.equal(rows.length,1);assert.equal(rows[0].url,'https://example.invalid/path/stream.m3u8');assert.equal(rows[0].cover,'https://example.invalid/path/logo.png');assert.equal(rows[0].subtitle,'副标题 · 分组');assert.equal(rows[0].headers['User-Agent'],'fixture');
+assert.equal(parse('新闻,#genre#\n新闻台,https://example.invalid/stream.m3u8').length,1);
+assert.equal(parse(JSON.stringify({channels:[{title:'测试',subtitle:'可搜索',url:'https://example.invalid/live.m3u8'},{title:'空地址',url:''},{title:'无效',url:'javascript:alert(1)'}]})).length,1);
+assert.throws(()=>parse('#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5,\nseg.ts','https://example.invalid/play.m3u8'),/不是频道列表/);
+assert.equal(vm.runInContext('parseLiveIndex(\'{"list":[{"name":"示例","url":"https://example.invalid/live.m3u"},]}\').length',ctx),1);
+console.log('PASS M3U attributes, relative URLs, TXT groups, JSON subtitle, invalid URLs, playback manifest rejection and trailing comma index');

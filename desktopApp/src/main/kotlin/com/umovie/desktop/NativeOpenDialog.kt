@@ -27,6 +27,8 @@ internal object NativeOpenDialog {
         val extensions=linkedSetOf<String>()
         val lower=accept.lowercase()
         if("zip" in lower)extensions.add("*.zip")
+        if("m3u" in lower){extensions.add("*.m3u");extensions.add("*.m3u8")}
+        if("txt" in lower)extensions.add("*.txt")
         if("json" in lower)extensions.add("*.json")
         if("javascript" in lower||".js" in lower.replace(".json",""))extensions.add("*.js")
         val dialog=FileDialog(owner,SWT.OPEN or (if(multiple)SWT.MULTI else SWT.NONE)).apply {

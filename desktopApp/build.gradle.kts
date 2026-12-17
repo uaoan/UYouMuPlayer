@@ -29,6 +29,7 @@ dependencies {
     implementation("io.github.dokar3:quickjs-kt-jvm:1.0.0-alpha13")
     implementation(compose.desktop.currentOs)
     implementation("org.json:json:20240303")
+    implementation("de.femtopedia.dex2jar:dex-tools:2.4.28")
     implementation("org.eclipse.platform:org.eclipse.swt.win32.win32.x86_64:3.128.0") {
         exclude(group = "org.eclipse.platform", module = "org.eclipse.swt")
     }
@@ -40,10 +41,10 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Exe)
             packageName = "优幕"
-            packageVersion = "1.0.6"
+            packageVersion = "1.0.8"
             description = "优幕 - 影视播放器"
             vendor = "优幕"
-            modules("java.datatransfer", "java.desktop", "java.instrument", "java.logging", "java.net.http", "java.prefs", "java.xml", "jdk.crypto.ec", "jdk.unsupported")
+            modules("java.datatransfer", "java.desktop", "java.instrument", "java.logging", "java.net.http", "java.prefs", "java.xml", "jdk.crypto.ec", "jdk.unsupported", "jdk.zipfs")
             windows {
                 iconFile.set(project.file("src/main/resources/youmu.ico"))
                 upgradeUuid = "5660defd-a51b-4c3b-ac10-58e227e7d647"
@@ -71,4 +72,15 @@ tasks.register<JavaExec>("sourceAudit") {
     description = "Check categories and first catalog page of locally enabled modules"
     classpath = sourceSets["main"].runtimeClasspath
     mainClass.set("com.umovie.desktop.SourceAuditKt")
+}
+
+tasks.register<JavaExec>("tvboxProbe") {
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("com.umovie.desktop.TvboxProbeKt")
+    args = (project.findProperty("probeArgs") as String? ?: "").split("\u001f").filter { it.isNotEmpty() }
+}
+
+tasks.register<JavaExec>("sniffProbe") {
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("com.umovie.desktop.SniffProbeKt")
 }

@@ -1,0 +1,8 @@
+PASS windows 测速入口、接口结果、延迟及速度展示
+PASS windows 15 套主题及五套独立样式
+PASS windows 旧封面描述映射动态代理
+PASS Windows 内核列表及恢复默认设置（模拟桥接）
+PASS android 测速入口、接口结果、延迟及速度展示
+PASS android 15 套主题及五套独立样式
+PASS android 旧封面描述映射动态代理
+PASS Android 无固定时长直播确认就绪（模拟原生事件）

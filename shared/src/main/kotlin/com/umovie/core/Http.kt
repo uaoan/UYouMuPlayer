@@ -88,6 +88,38 @@ object Http {
         }
     }
 
+    /** Decode a text response using BOM / Content-Type charset / meta charset, falling back from UTF-8 to GB18030 for legacy Chinese sites. */
+    fun decodeText(r: HttpResult): String {
+        val b = r.body
+        if (b.isEmpty()) return ""
+        if (b.size >= 3 && b[0] == 0xEF.toByte() && b[1] == 0xBB.toByte() && b[2] == 0xBF.toByte()) return String(b, 3, b.size - 3, Charsets.UTF_8)
+        if (b.size >= 2 && b[0] == 0xFF.toByte() && b[1] == 0xFE.toByte()) return String(b, 2, b.size - 2, Charsets.UTF_16LE)
+        if (b.size >= 2 && b[0] == 0xFE.toByte() && b[1] == 0xFF.toByte()) return String(b, 2, b.size - 2, Charsets.UTF_16BE)
+        val ct = r.headers.entries.firstOrNull { it.key.equals("Content-Type", true) }?.value?.firstOrNull().orEmpty()
+        val rx = Regex("charset\\s*=\\s*[\"']?([\\w-]+)", RegexOption.IGNORE_CASE)
+        var cs = rx.find(ct)?.groupValues?.get(1)
+        if (cs == null) {
+            val head = String(b, 0, minOf(b.size, 4096), Charsets.ISO_8859_1)
+            cs = rx.find(head)?.groupValues?.get(1)
+        }
+        val key = (cs ?: "").lowercase()
+        val charset: java.nio.charset.Charset? = when (key) {
+            "" -> null
+            "gb2312", "gbk", "gb18030", "x-gbk" -> java.nio.charset.Charset.forName("GB18030")
+            "utf8", "utf-8" -> Charsets.UTF_8
+            else -> try { java.nio.charset.Charset.forName(cs!!) } catch (_: Exception) { null }
+        }
+        if (charset != null) return String(b, charset)
+        return try {
+            val dec = Charsets.UTF_8.newDecoder()
+                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+            dec.decode(java.nio.ByteBuffer.wrap(b)).toString()
+        } catch (_: Exception) {
+            String(b, java.nio.charset.Charset.forName("GB18030"))
+        }
+    }
+
     fun getString(url: String, timeoutMs: Long = 15000): String {
         val r = request("GET", url, emptyMap(), null, timeoutMs, true)
         if (r.status !in 200..299) throw RuntimeException("HTTP ${r.status}: $url")

@@ -88,7 +88,7 @@ final class BlockingHTTP:NSObject,URLSessionDataDelegate,@unchecked Sendable {
     private var data=Data(),response:HTTPURLResponse?,error:Error?
     private init(_ limit:Int,_ follow:Bool,_ allow:@escaping(URL)->Bool){self.limit=limit;self.follow=follow;self.allow=allow}
     static func fetch(_ request:URLRequest,limit:Int=8*1024*1024,follow:Bool=true,allow:@escaping(URL)->Bool={_ in true}) throws -> (Data,HTTPURLResponse) {
-        let delegate=BlockingHTTP(limit,follow,allow),cfg=URLSessionConfiguration.ephemeral;cfg.timeoutIntervalForResource=request.timeoutInterval+5;cfg.httpCookieStorage=nil;cfg.httpShouldSetCookies=false
+        let delegate=BlockingHTTP(limit,follow,allow),cfg=URLSessionConfiguration.ephemeral;cfg.timeoutIntervalForResource=request.timeoutInterval+5;cfg.httpCookieStorage=nil;cfg.httpShouldSetCookies=false;cfg.httpAdditionalHeaders=["User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"]
         let session=URLSession(configuration:cfg,delegate:delegate,delegateQueue:nil),task=session.dataTask(with:request);task.resume();defer{session.invalidateAndCancel()}
         guard delegate.done.wait(timeout:.now()+request.timeoutInterval+6) == .success else{throw AppleError("请求超时")}
         if let error=delegate.error{throw error};guard let response=delegate.response else{throw AppleError("服务器无响应")};return(delegate.data,response)

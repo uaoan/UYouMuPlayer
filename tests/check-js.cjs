@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 const root = path.resolve(__dirname,'..');
-for(const file of ['ui/core.js','ui/data-app.js','ui/lan-transfer.js','ui/pages.js','ui/player.js','ui/cast.js','ui/anime4k.js','shared/src/main/resources/umovie/host_shim.js']) {
+for(const file of ['ui/core.js','ui/category.js','ui/live.js','ui/data-app.js','ui/lan-transfer.js','ui/pages.js','ui/player.js','ui/cast.js','ui/anime4k.js','shared/src/main/resources/umovie/host_shim.js']) {
   new vm.Script(fs.readFileSync(path.join(root,file),'utf8'),{filename:file});
   console.log('PASS JS syntax:',file);
 }

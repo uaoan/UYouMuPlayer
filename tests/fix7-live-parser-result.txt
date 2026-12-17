@@ -1,0 +1,1 @@
+PASS M3U attributes, relative URLs, TXT groups, JSON subtitle, invalid URLs, playback manifest rejection and trailing comma index

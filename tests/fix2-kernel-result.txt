@@ -1,0 +1,4 @@
+PASS dash: archive expanded size >64MB, only valid script extracted
+PASS hls: archive expanded size >64MB, only valid script extracted
+PASS shaka: archive expanded size >64MB, only valid script extracted
+PASS stream size guard and real byte progress

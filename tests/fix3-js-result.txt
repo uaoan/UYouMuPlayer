@@ -1,0 +1,10 @@
+PASS JS syntax: ui/core.js
+PASS JS syntax: ui/data-app.js
+PASS JS syntax: ui/lan-transfer.js
+PASS JS syntax: ui/pages.js
+PASS JS syntax: ui/player.js
+PASS JS syntax: ui/cast.js
+PASS JS syntax: ui/anime4k.js
+PASS JS syntax: shared/src/main/resources/umovie/host_shim.js
+PASS host-shim playlist, error propagation, ID format
+PASS playback HLS detection and variant field inheritance

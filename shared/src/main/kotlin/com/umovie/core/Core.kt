@@ -7,20 +7,30 @@ import java.util.Base64
 
 class Core(dataDir: File, val platformName: String) {
     val store = Store(dataDir)
+    val liveSources = LiveSourceData(store)
     val remoteApp = RemoteAppConfig(store, platformName)
+    private val noticeImages = NoticeImageCache(File(dataDir,"notice-images"))
     val modules = ModuleStore(store)
     val runtime = ModuleRuntime(store, modules)
-    val proxy = ProxyServer()
+    val proxy = ProxyServer(platformName == "android")
+    private val kernels = if(platformName=="windows") WindowsKernels(File(dataDir,"windows-kernels"),proxy) else null
     val danmaku = Danmaku(runtime, modules, store)
     val logvar = LogVarRuntime(store, platformName)
+    val cloudBackup = CloudBackup(store, modules, liveSources)
     val downloads: DownloadCenter
     private val lan: LanTransfer
     private val watch: LanTransfer
     private val migrationLanLock=Any()
     private val dlna= DlnaController(proxy,platformName=="macos")
+    /** Platform supplied headless browser sniffer: (url, headers, timeoutMs) -> {"url": mediaUrl} or null. */
+    @Volatile var webSniffer: ((String, Map<String, String>, Long) -> JSONObject?)? = null
+    /** Platform supplied event emitter: (event, json) -> Unit. */
+    @Volatile var eventSink: ((String, String) -> Unit)? = null
+    val tvboxEngine = TvboxSpiderEngine(File(dataDir,"tvbox"))
 
     init {
         proxy.start()
+        kernels?.let { k -> proxy.kernelReader = { id -> k.script(id) } }
         downloads = DownloadCenter(store,runtime,proxy)
         lan = LanTransfer(store,downloads,platformName,moduleStore=modules)
         watch = LanTransfer(store,downloads,platformName,39453,true,proxy)
@@ -84,6 +94,8 @@ class Core(dataDir: File, val platformName: String) {
             "data.fetch" -> return AppTransfer.fetch(p.getString("url"))
             "data.upload" -> return AppTransfer.upload(p.getString("url"),store.exportViewingData().toString(2))
             "app.remoteConfig" -> return remoteApp.check()
+            "noticeImage.read" -> return JSONObject().put("png",noticeImages.read(p.getInt("slot"),p.getString("url")) ?: JSONObject.NULL)
+            "noticeImage.write" -> return noticeImages.write(p.getInt("slot"),p.getString("url"),p.getString("png"))
             "app.updateLog" -> {
                 val url = "https://pub-eb04bc07615c478999ef6ea4cc366e3b.r2.dev/json/%E4%BC%98%E5%B9%95/update_log.json"
                 val response = Http.request("GET", url, mapOf("Accept" to "application/json", "Cache-Control" to "no-cache"), null, 15000, true, 2L * 1024 * 1024)
@@ -135,6 +147,12 @@ class Core(dataDir: File, val platformName: String) {
                 return true
             }
 
+            "liveSources.list" -> return liveSources.list()
+            "liveSources.save" -> return liveSources.save(p)
+            "liveSources.delete" -> return liveSources.delete(p.getJSONArray("ids").let{a->(0 until a.length()).map{a.getString(it)}.toSet()})
+            "liveSources.import" -> return liveSources.importText(p.getString("text"))
+            "liveSources.importZip" -> return liveSources.importZip(Base64.getDecoder().decode(p.getString("base64")))
+            "liveSources.export" -> return liveSources.export(p.getJSONArray("ids").let{a->(0 until a.length()).map{a.getString(it)}.toSet()})
             "category.filters" -> return CategoryCatalog.filters()
             "category.list" -> return CategoryCatalog.list(p)
             "index.list" -> return modules.indexWithState(true)
@@ -149,6 +167,11 @@ class Core(dataDir: File, val platformName: String) {
             "modules.installFiles" -> return modules.installFiles(p.optString("manifest"), p.optString("main"))
             "modules.enable" -> { modules.setEnabled(p.optString("id"), p.optBoolean("enabled", true)); return true }
             "modules.uninstall" -> { modules.uninstall(p.optString("id")); return true }
+            "modules.probe" -> { val id=p.getString("id");return SourceProbe.run(id,modules.manifest(id)?:error("模块未安装"),runtime) }
+            "kernels.list" -> return kernels?.list() ?: JSONArray()
+            "kernels.status" -> return kernels?.status() ?: JSONObject()
+            "kernels.install" -> { require(p.optBoolean("trusted")){"请确认信任下载源"};return (kernels?:error("仅 Windows 支持")).install(p.getString("id")) }
+            "kernels.url" -> return (kernels?:error("仅 Windows 支持")).url(p.getString("id"))
             "modules.reorder" -> { modules.reorder(p.optJSONArray("ids") ?: JSONArray()); return true }
             "modules.readFiles" -> {
                 val id = p.optString("id")
@@ -281,6 +304,14 @@ class Core(dataDir: File, val platformName: String) {
             "logvar.comments" -> return logvar.comments(p)
             "logvar.episodeStats" -> return logvar.episodeStats(p)
             "logvar.match" -> return logvar.match(p)
+            "cloudBackup.status" -> return cloudBackup.status()
+            "cloudBackup.login" -> return cloudBackup.login(p.optString("username"), p.optString("password"))
+            "cloudBackup.logout" -> return cloudBackup.logout()
+            "cloudBackup.list" -> return cloudBackup.list()
+            "cloudBackup.backup" -> return cloudBackup.backup(p.optJSONObject("selected") ?: JSONObject(), p.optBoolean("overwrite", true))
+            "cloudBackup.restore" -> return cloudBackup.restore(p.optString("fileId").takeIf { it.isNotBlank() })
+            "cloudBackup.setAuto" -> return cloudBackup.setAuto(p.optBoolean("enabled", false))
+            "cloudBackup.autoBackup" -> return cloudBackup.autoBackup()
             "danmaku.fetch" -> return danmaku.fetch(p)
 
             "proxy.speed" -> return proxy.speed(p.optString("meter"))
@@ -297,6 +328,20 @@ class Core(dataDir: File, val platformName: String) {
                     p.optString("playlist").takeIf { it.isNotBlank() }, p.optBoolean("hls", false))
             }
 
+            "web.sniff" -> {
+                val sniffer = webSniffer ?: throw IllegalStateException("当前平台不支持网页嗅探")
+                val headers = HashMap<String, String>()
+                p.optJSONObject("headers")?.let { hs -> for (k in hs.keys()) headers[k] = hs.optString(k) }
+                val res = sniffer(p.optString("url"), headers, p.optLong("timeoutMs", 15000))
+                return res ?: JSONObject()
+            }
+
+            "tvbox.call" -> return tvboxEngine.call(p)
+            "tvbox.cacheSite" -> return tvboxEngine.cacheSite(p) { ev ->
+                runCatching { eventSink?.invoke("tvboxDownload", ev.toString()) }
+            }
+            "tvbox.jsCall" -> return tvboxEngine.jsCall(p)
+
             "net.request" -> {
                 val headers = HashMap<String, String>()
                 p.optJSONObject("headers")?.let { hs -> for (k in hs.keys()) headers[k] = hs.optString(k) }
@@ -307,7 +352,8 @@ class Core(dataDir: File, val platformName: String) {
                 )
                 val o = JSONObject()
                 o.put("status", r.status)
-                o.put("body", String(r.body, Charsets.UTF_8))
+                o.put("body", Http.decodeText(r))
+                o.put("finalUrl", r.finalUrl)
                 return o
             }
 

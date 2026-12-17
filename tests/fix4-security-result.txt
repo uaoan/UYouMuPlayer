@@ -1,0 +1,1 @@
+PASS Android source no longer declares APK installer permission or packages LogVar launcher; local execution gated; Safe Browsing enabled. Static checks only.

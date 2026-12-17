@@ -48,7 +48,8 @@ private class EdgePanel(private val core: Core, private val bridge: DesktopBridg
             val d = display ?: return
             if (closed || d.isDisposed || standaloneMode) return
             embedded?.let { if (!it.isDisposed) fitNativeParent(it) }
-            if (System.nanoTime() < resizeUntilNanos) d.timerExec(16, this)
+            // A low-frequency health pass also catches late native commits, DPI changes and missed events.
+            d.timerExec(if (System.nanoTime() < resizeUntilNanos) 16 else 750, this)
         }
     }
     @Volatile private var standaloneMode = false
@@ -68,11 +69,12 @@ private class EdgePanel(private val core: Core, private val bridge: DesktopBridg
         status.add(message, BorderLayout.CENTER); status.add(actions, BorderLayout.EAST)
         add(status, BorderLayout.NORTH); add(canvas, BorderLayout.CENTER)
         canvas.addHierarchyListener { event ->
-            if ((event.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong()) != 0L) startWhenVisible()
+            if ((event.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong()) != 0L) { startWhenVisible(); resizeEmbedded() }
         }
         canvas.addComponentListener(object : ComponentAdapter() {
             override fun componentShown(e: ComponentEvent) { startWhenVisible(); resizeEmbedded() }
             override fun componentResized(e: ComponentEvent) { startWhenVisible(); resizeEmbedded() }
+            override fun componentMoved(e: ComponentEvent) { resizeEmbedded() }
         })
         canvas.addFocusListener(object : java.awt.event.FocusAdapter() {
             override fun focusGained(e: java.awt.event.FocusEvent) { refreshNativeFocus() }
@@ -183,7 +185,7 @@ private class EdgePanel(private val core: Core, private val bridge: DesktopBridg
                             fitNativeParent(shell)
                             installBrowser(d, shell)
                             shell.isVisible = true; fitNativeParent(shell)
-                            d.timerExec(200) { if (!closed && !shell.isDisposed) { fitNativeParent(shell); navigate(shell) } }
+                            d.timerExec(200) { if (!closed && !shell.isDisposed) { fitNativeParent(shell); navigate(shell); d.timerExec(16, resizeFollowUp) } }
                         }
                         var firstError = 0L
                         var failures = 0
@@ -223,6 +225,7 @@ private class EdgePanel(private val core: Core, private val bridge: DesktopBridg
     }
     fun refreshNativeFocus() {
         if(closed||!canvas.isShowing)return
+        resizeEmbedded()
         val d=display?:return
         onEdge(d,"window activated") {
             val shell=embedded
@@ -232,7 +235,7 @@ private class EdgePanel(private val core: Core, private val bridge: DesktopBridg
     private fun resizeEmbedded() {
         val d = display ?: return
         if (closed || d.isDisposed || standaloneMode || !canvas.isShowing || canvas.width < 2 || canvas.height < 2) return
-        resizeUntilNanos = System.nanoTime() + 120_000_000L
+        resizeUntilNanos = System.nanoTime() + 1_200_000_000L
         if (!resizeQueued.compareAndSet(false, true)) return
         try {
             d.asyncExec {
@@ -248,15 +251,28 @@ private class EdgePanel(private val core: Core, private val bridge: DesktopBridg
             }
         } catch (e: RuntimeException) { resizeQueued.set(false); if (!closed) log("Resize enqueue: ${e.stackTraceToString()}") }
     }
+    private var lastControllerFit = 0L
     private fun fitNativeParent(shell: Shell) {
         if (shell.isDisposed || standaloneMode) return
         val parent = OS.GetParent(shell.handle)
         if (parent == 0L) return
-        val child = browser?.takeIf { !it.isDisposed && it.parent == shell }?.handle
+        val b = browser?.takeIf { !it.isDisposed && it.parent == shell }
+        val child = b?.handle
+        var changed = false
         // SWT's browser Resize handler updates WebView2 controller bounds using
         // the Browser HWND client rectangle, so no extra redraw or CSS scaling.
         NativeViewportFit.sync(parent, shell.handle, child, ::clientPixels) { handle, size ->
+            changed = true
             OS.SetWindowPos(handle, 0L, 0, 0, size.width, size.height, OS.SWP_NOZORDER or OS.SWP_NOACTIVATE)
+        }
+        // A matching HWND rect alone does not prove the WebView2 controller consumed
+        // its resize. Re-notify SWT on a geometry change or a slow heartbeat.
+        val now = System.nanoTime()
+        if (b != null && clientPixels(parent)?.usable == true && (changed || now - lastControllerFit >= 2_000_000_000L)) {
+            lastControllerFit = now
+            b.notifyListeners(SWT.Move, org.eclipse.swt.widgets.Event())
+            b.notifyListeners(SWT.Resize, org.eclipse.swt.widgets.Event())
+            if (changed) log("Viewport fit: parent=${clientPixels(parent)} shell=${clientPixels(shell.handle)} browser=${clientPixels(b.handle)}")
         }
     }
     private fun clientPixels(handle: Long): ClientPixels? {
@@ -293,7 +309,10 @@ private class EdgePanel(private val core: Core, private val bridge: DesktopBridg
             override fun completed(event: ProgressEvent) {
                 if (closed || b.isDisposed || browser !== b) return
                 log("WebView2 page completed; local=${b.url == core.proxy.uiUrl}")
-                if (b.url == core.proxy.uiUrl) b.execute("if(typeof startUi==='function'){startUi();} if(typeof boot==='function'){boot();}")
+                if (b.url == core.proxy.uiUrl) {
+                    if (!standaloneMode) fitNativeParent(shell)
+                    b.execute("if(typeof startUi==='function'){startUi();} if(typeof boot==='function'){boot();}")
+                }
             }
         })
         b.addDisposeListener {
@@ -400,6 +419,9 @@ fun main(args: Array<String>) {
     Runtime.getRuntime().addShutdownHook(Thread({ journal.log("JVM shutdown hook; explicit=${journal.isStopping}") }, "lifecycle-log"))
     val core = Core(dataDir, "windows")
     core.proxy.uiReader = { name -> object {}.javaClass.getResourceAsStream("/$name")?.use { it.readBytes() } }
+    core.webSniffer = { url, headers, timeoutMs -> com.umovie.core.WebSniff.sniffWithChromium(File(dataDir, "sniff-profiles"), url, headers, timeoutMs) }
+    core.tvboxEngine.context = android.app.Application()
+    core.tvboxEngine.jarClassLoader = { jar -> TvboxJvmLoader.classLoader(jar) }
     System.setProperty("org.eclipse.swt.browser.EdgeArgs", "--autoplay-policy=no-user-gesture-required")
     System.setProperty("org.eclipse.swt.browser.EdgeAllowSingleSignOnUsingOSPrimaryAccount", "false")
     System.setProperty("org.eclipse.swt.browser.EdgeDataDir", File(dataDir, "webview2").absolutePath)
@@ -481,6 +503,7 @@ fun main(args: Array<String>) {
         frame.minimumSize=java.awt.Dimension(360,240)
         frame.background=Color(14,16,19)
         val bridge=DesktopBridge(core,{closeWindow("web window close")},frame,{shutdown("explicit force exit")},journal::log)
+        core.eventSink = { e, j -> bridge.emit(e, j) }
         val edgePanel=EdgePanel(core,bridge,dataDir,standaloneOnly,journal)
         panel=edgePanel
         frame.contentPane=edgePanel

@@ -1,0 +1,9 @@
+PASS windows default system appearance follows OS changes
+PASS windows row skeleton and long URL ellipsis
+PASS windows announcement same URL bypasses network; new URL replaces PNG
+PASS windows live controls removed; all 15 fullscreen themes black or native transparent
+PASS android default system appearance follows OS changes
+PASS android row skeleton and long URL ellipsis
+PASS android announcement same URL bypasses network; new URL replaces PNG
+PASS android live controls removed; all 15 fullscreen themes black or native transparent
+PASS Android pause/resume only queries brightness; destroy resets override

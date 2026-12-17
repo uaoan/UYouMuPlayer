@@ -1,0 +1,1 @@
+PASS image signature detection, original referer/UA, alternate referer, AVIF transcode callback, HTML rejection, no legacy localhost request (mock Http)

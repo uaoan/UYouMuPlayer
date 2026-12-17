@@ -29,6 +29,7 @@ object AppCore {
                     when (header[18].toInt() and 255) { 183 -> "arm64-v8a"; 40 -> "armeabi-v7a"; else -> error("unsupported ELF") }
                 }
             }.getOrElse { (if(android.os.Process.is64Bit()) android.os.Build.SUPPORTED_64_BIT_ABIS else android.os.Build.SUPPORTED_32_BIT_ABIS).firstOrNull().orEmpty() }
+            c.proxy.posterTranscoder = { bytes -> AndroidPosterDecoder.jpeg(bytes) }
             c.proxy.uiReader={ name -> runCatching{app.assets.open(name).use{it.readBytes()}}.getOrNull() };value=c
         }
     }

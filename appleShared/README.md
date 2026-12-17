@@ -1,4 +1,4 @@
-# 优幕 1.0.6 Apple 平台移植工程（开发预览）
+# 优幕 1.0.7 Apple 平台移植工程（开发预览）
 
 本目录与 `iosApp/`、`macOSApp/` 组成真实 Swift 原生工程，不是 Android APK/Windows EXE 的封装。Android、Windows 继续使用根项目原有 Gradle 模块；苹果端不加入根 Gradle 构建图，避免破坏原有构建。
 
@@ -28,7 +28,9 @@
 | 下载任务、进度、合并合集、完整本地优先播放、下载更多 | 普通 MP4 下载与本地 Range 服务，复用 UI；恢复下载可能从头开始 | 原 Core |
 | 视频源自带弹幕 | 移植查询、数据归一化，复用共享 UI | 原 Core |
 | HLS/加密媒体离线缓存、边下边播、系统持续后台下载 | 未完成 | 原 Core 路径保留，未实测 |
-| 内置分类频道、在线规则索引/更新、LogVar | iOS 后台接口尚未移植；调用会返回明确错误 | 原 Core；LogVar 的本地 Node 依赖需要专门适配 macOS，未完成 |
+| 内置分类频道、在线规则索引/安装/更新 | 已补充 Swift HTTP 与数据转换实现；真实接口和 Xcode 编译待验证 | 原 Core |
+| 直播源管理、直播清单与公告 | 已补充直播源 CRUD、ZIP 导入导出、HTTP 清单及公告接口；待真机验证 | 原 Core |
+| LogVar | 尚未移植 | 原 Core；本地 Node 依赖需要专门适配 macOS，未完成 |
 | DLNA 投屏 | Swift SSDP、SOAP、普通视频和已完成 MP4 本地投屏中转；未实机验证 | Swift SSDP + 原 Core 设备控制及中转；未实机验证 |
 | LAN 传输、一起看 | 未移植原生协议 | 原 Core 入口已接入，互操作待测 |
 | 本地文件迁移、外部下载目录 | 未完成；iOS 默认应用沙盒 | 文件夹选择已接通，Core 的本地迁移仍为 Windows 专属 |

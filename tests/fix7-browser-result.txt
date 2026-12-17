@@ -1,0 +1,10 @@
+PASS windows skeleton, custom selector, title/subtitle geometry all 30 theme modes, subtitle search
+PASS windows add paste, local file, URL, immediate select
+PASS windows settings management, export custom only, delete custom, default protection
+PASS android warm pause and full document recreation restore discovery TV tab
+PASS android discovery pull refresh awaits actual request
+PASS android skeleton, custom selector, title/subtitle geometry all 30 theme modes, subtitle search
+PASS android add paste, local file, URL, immediate select
+PASS android full document restart restores live selected source and search
+PASS android live pull refresh keeps search and source
+PASS android settings management, export custom only, delete custom, default protection

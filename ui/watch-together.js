@@ -1,7 +1,7 @@
 /* 1-to-1 LAN watch room; authenticated pairing, typed messages only. Never replay arbitrary clicks or bridge calls. */
 var WatchTogether=(function(){
  var listening=false,connected=false,polling=false,timer=0,role="",session="",peer="",status={},peers=[],panel=null,confirming="",leader=false,applying=false,ignoreUntil=0,last=null,pending=null,lastSent=0,sendChain=Promise.resolve(),lastRoute="",lastWarning="",epoch=0,revision=0,owner="",client="watch-"+Math.random().toString(36).slice(2)+Date.now().toString(36);
- var allowedPages=new Set(["home","history","favorites","settings","search","detail","playback","danmakuSettings","appearance","layoutWidth","about","sources","downloads","shortcuts","layoutEditor","dataManagement"]);
+ var allowedPages=new Set(["home","history","favorites","settings","search","detail","playback","danmakuSettings","appearance","layoutWidth","about","sources","downloads","shortcuts","layoutEditor","dataManagement","cloudBackup"]);
  var allowedSettings={theme:["dark","light","system"],appearance:["studio","classic"],aspect:["contain","safeFit","cover","fill","169","43"],layoutWidth:[60,100],autoNext:true,autoFullscreen:true,autoVideoOrientation:true,fullscreenClock:true,fixedProgress:true,gestureSeek:true,gestureBrightness:true,gestureVolume:true,doubleTapSeek:true,longPressSpeedOn:true,longPressSpeed:[1,4],danmakuOn:true,danmakuOpacity:[0,100],danmakuFont:[10,60],danmakuArea:[0,1],danmakuSpeed:[.1,5],danmakuStroke:true,keepScreenOn:true,defaultSpeed:[.25,4],playerMenuOpacity:[35,100]};
  function short(v,n){return typeof v==="string"?v.slice(0,n||300):"";}
  function claim(){revision++;owner=client;leader=true;}

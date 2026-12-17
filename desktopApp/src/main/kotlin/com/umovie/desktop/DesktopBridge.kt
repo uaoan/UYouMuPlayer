@@ -155,7 +155,7 @@ class DesktopBridge(
         resolve(id, JSONObject().put("ok", true).put("data", data ?: JSONObject.NULL).toString())
     }
 
-    private fun emit(event: String, json: String) {
+    fun emit(event: String, json: String) {
         if (!closed.get()) sendScript?.invoke("window.__emit(${JSONObject.quote(event)}, ${JSONObject.quote(json)})")
     }
 
@@ -259,6 +259,15 @@ class DesktopBridge(
                     }
                 }
                 ok(id, true)
+            }
+            "device.exportLiveSources" -> {
+                ok(id,true)
+                pool.execute { try {
+                    val a=p.getJSONArray("ids");val ids=(0 until a.length()).map{a.getString(it)}
+                    val bytes=core.liveSources.zip(ids.toSet());var dest:File?=null
+                    SwingUtilities.invokeAndWait { val d=FileDialog(awtWindow as? Frame,"导出直播源",FileDialog.SAVE);d.file="优幕-直播源.zip";d.isVisible=true;if(d.directory!=null&&d.file!=null)dest=File(d.directory,if(d.file.endsWith(".zip",true))d.file else d.file+".zip");d.dispose() }
+                    if(dest==null)emit("liveSourcesExported",JSONObject().put("cancelled",true).toString()) else {dest!!.writeBytes(bytes);emit("liveSourcesExported",JSONObject().put("ok",true).toString())}
+                }catch(e:Throwable){emit("liveSourcesExported",JSONObject().put("error",e.message?:"导出失败").toString())} }
             }
             "device.exportModules" -> {
                 ok(id,true)
