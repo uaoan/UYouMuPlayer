@@ -14,4 +14,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "UMoviePlayer"
-include(":shared", ":androidApp", ":desktopApp")
+include(":shared", ":androidApp", ":desktopApp", ":installerApp")
