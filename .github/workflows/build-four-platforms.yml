@@ -122,6 +122,10 @@ jobs:
         with:
           gradle-version: "8.14"
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Build desktop app image
         shell: pwsh
         run: gradle :desktopApp:createDistributable --console=plain --no-daemon --stacktrace
@@ -130,26 +134,13 @@ jobs:
         shell: pwsh
         run: gradle :installerApp:jar --console=plain --no-daemon --stacktrace
 
-      - name: Package portable zip and single-file setup EXE
-        shell: powershell
+      - name: Package portable ZIP, single-file setup EXE and green EXE
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
         run: |
-          $ErrorActionPreference = 'Stop'
-          $gradle = (Get-Command gradle.bat -ErrorAction SilentlyContinue).Source
-          if (-not $gradle) { $gradle = (Get-Command gradle -ErrorAction SilentlyContinue).Source }
-          Write-Host "gradle=$gradle java=$env:JAVA_HOME"
-          & powershell -NoProfile -ExecutionPolicy Bypass -File tools\package_windows.ps1 -SkipBuild -Gradle "$gradle" -JavaHome "$env:JAVA_HOME"
-          if ($LASTEXITCODE -ne 0) { throw "package_windows.ps1 failed with $LASTEXITCODE" }
-          Get-ChildItem dist | Format-Table Name, Length
-
-      - name: Build single-file green EXE
-        shell: powershell
-        continue-on-error: true
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $gradle = (Get-Command gradle.bat -ErrorAction SilentlyContinue).Source
-          if (-not $gradle) { $gradle = (Get-Command gradle -ErrorAction SilentlyContinue).Source }
-          & powershell -NoProfile -ExecutionPolicy Bypass -File tools\build_portable_exe.ps1 -SkipBuild -Gradle "$gradle" -JavaHome "$env:JAVA_HOME"
-          if ($LASTEXITCODE -ne 0) { throw "build_portable_exe.ps1 failed with $LASTEXITCODE" }
+          python tools/ci_package_windows.py
+          if ($LASTEXITCODE -ne 0) { throw "packaging failed with $LASTEXITCODE" }
           Get-ChildItem dist | Format-Table Name, Length
 
       - name: Collect Windows artifacts
