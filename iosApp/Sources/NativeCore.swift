@@ -139,7 +139,7 @@ final class NativeCore: NSObject, AppleBackend, URLSessionDownloadDelegate, @unc
         case "cast.command":return try cast.command(p)
         case "proxy.speed":return NSNull()
         case "net.request":let url=try httpURL(p.s("url"));var req=URLRequest(url:url,timeoutInterval:Double(max(1000,min(p.n("timeoutMs",15000),60000)))/1000);req.httpMethod=p.s("method","GET");for(k,v) in p.o("headers"){req.setValue(String(describing:v),forHTTPHeaderField:k)};if !p.s("body").isEmpty{req.httpBody=Data(p.s("body").utf8)};let (d,r)=try BlockingHTTP.fetch(req,limit:32*1024*1024);return ["status":r.statusCode,"body":try text(d),"finalUrl":r.url?.absoluteString ?? url.absoluteString]
-        case "noticeImage.read":return ["png":noticeImageRead(p.n("slot"),p.s("url")) ?? NSNull()]
+        case "noticeImage.read":return ["png":(noticeImageRead(p.n("slot"),p.s("url")) ?? NSNull()) as Any] as JSON
         case "noticeImage.write":return try noticeImageWrite(p.n("slot"),p.s("url"),p.s("png"))
         case "modules.probe":return try probeModule(p.s("id"))
         case "logvar.settings":return logvarSettings()
@@ -327,7 +327,8 @@ final class NativeCore: NSObject, AppleBackend, URLSessionDownloadDelegate, @unc
         var manifest:JSON=[:];if let md=files["theme.json"],let obj=(try? decodeJSON(md)) as? JSON{manifest=obj}
         guard let id=validThemeId(manifest.s("id")) ?? validThemeId(fallbackId ?? "") else{throw AppleError("主题 ID 无效")}
         let manifestName=manifest.s("name").trimmingCharacters(in:.whitespacesAndNewlines),remoteName=(fallbackName ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
-        let displayName=!remoteName.isEmpty ? String(remoteName.prefix(60)):(!manifestName.isEmpty ? String(manifestName.prefix(60)):id),desc=manifest.s("desc").trimmingCharacters(in:.whitespacesAndNewlines)
+        let displayName = !remoteName.isEmpty ? String(remoteName.prefix(60)) : (!manifestName.isEmpty ? String(manifestName.prefix(60)) : id)
+        let desc = manifest.s("desc").trimmingCharacters(in:.whitespacesAndNewlines)
         var meta:JSON=["format":"youmu-theme","schema":1,"id":id,"name":displayName,"desc":desc.isEmpty ? "已下载主题":String(desc.prefix(200)),"version":manifest.s("version").isEmpty ? "1.0.8":manifest.s("version"),"entry":"theme.css","source":source,"installedAt":stamp(),"downloaded":true]
         if !manifestName.isEmpty{meta["packageName"]=manifestName}
         let dir=themeDir(id);try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
@@ -450,7 +451,7 @@ final class IOSLanzouClient {
     var isLoggedIn:Bool {!(cookies["ylogin"] ?? "").isEmpty || !(cookies["phpdisk_info"] ?? "").isEmpty}
     private func loadSession(){guard let d=try? Data(contentsOf:sessionURL),let o=(try? decodeJSON(d)) as? JSON else{return};if let c=o["cookies"] as? JSON{for(k,v) in c{let s=String(describing:v);if !s.isEmpty{cookies[k]=s}}};uid=o.s("uid");vei=o.s("vei");username=o.s("username")}
     private func saveSession(){let o:JSON=["cookies":cookies,"uid":uid,"vei":vei,"username":username];try? jsonData(o).write(to:sessionURL,options:.atomic)}
-    func clearSession(){cookies[:]=[:];uid="";vei="";username="";lastErrorCode="";try? FileManager.default.removeItem(at:sessionURL)}
+    func clearSession(){cookies=[:];uid="";vei="";username="";lastErrorCode="";try? FileManager.default.removeItem(at:sessionURL)}
     private func cookieHeader(_ extra:String?=nil)->String{cookies.filter{!$0.value.isEmpty}.map{"\($0.key)=\($0.value)"}.joined(separator:"; ")}
     static func extractArg1(_ text:String)->String? {guard text.contains("acw_sc__v2") else{return nil};return iosRxFirst(text,"arg1\\s*=\\s*'([0-9A-Fa-f]{10,})'")}
     static func acwScV2(_ arg1:String)->String {
@@ -508,9 +509,9 @@ final class IOSLanzouClient {
         do{try loadUidVei()}catch{if uid.isEmpty{uid=cookies["ylogin"] ?? ""}}
         if username.isEmpty{username=u};saveSession();return ["loggedIn":true,"username":username,"uid":uid]
     }
-    func logout(){_ = try? requestText(Self.origin+"/account.php?action=logout",persistSession:false);clearSession()}
+    func logout(){_ = try? requestText(Self.origin+"/account.php?action=logout",false,false);clearSession()}
     private func loadUidVei()throws {
-        let res=try requestText(Self.mydisk,persistSession:false,follow:false);if (300..<400).contains(res.status){throw AppleError("登录状态已失效，请重新登录")}
+        let res=try requestText(Self.mydisk,false,false);if (300..<400).contains(res.status){throw AppleError("登录状态已失效，请重新登录")}
         let html=iosStripComments(res.text);let map=jsMap(html);var u=map["uid"] ?? ""
         if u.isEmpty{u=iosRxFirst(html,"[?&]uid=(\\d+)") ?? iosRxFirst(html,"\\buid\\s*[=:]\\s*['\"]?(\\d+)") ?? ""}
         if u.isEmpty{u=cookies["ylogin"] ?? ""};let v=map["vei"] ?? "";if !u.isEmpty{uid=u};if !v.isEmpty{vei=v}
@@ -734,7 +735,7 @@ extension NativeCore {
     }
     func logvarMatch(_ p:JSON)throws->Any {
         let key=p.s("key");guard !key.isEmpty && key.count<=2048 else{throw AppleError("影视标识无效")}
-        var all:JSON={(try? Data(contentsOf:logvarMatchFile)).flatMap{(try? decodeJSON($0)) as? JSON} ?? [:]}
+        var all:JSON = ((try? Data(contentsOf:logvarMatchFile)).flatMap{(try? decodeJSON($0)) as? JSON}) ?? [:]
         if let value=p["value"]{if value is NSNull{all.removeValue(forKey:key)}else if let v=value as? JSON{let len=(try? jsonData(v).count) ?? 0;guard len<=16000 else{throw AppleError("匹配记录过大")};all[key]=v}else{all.removeValue(forKey:key)};try jsonData(all).write(to:logvarMatchFile,options:.atomic)}
         if let hit=all[key]{return hit};return NSNull()
     }
@@ -847,6 +848,6 @@ extension NativeCore {
         let m=cloudMeta();if !m.b("autoBackup"){return ["status":"disabled"]}
         let c=newLanzou();if !c.isLoggedIn{return ["status":"offline","message":"蓝奏云已掉线，请重新登录"]}
         do{let folder=try c.ensureFolder(cloudFolderName);let base=try cloudLatestPayload(c,folder.s("id"));let cap=try cloudCapture(["history":true,"favorites":true],base);_ = try cloudUploadPayload(cap.0,cap.1,cap.2,stamp(),true);return ["status":"ok"]}
-        catch{let msg=error.localizedDescription;if msg.contains("登录状态已失效") || msg.contains("尚未登录") || msg.contains("重新登录") || msg.contains("已掉线"){c.clearSession();return ["status":"offline","message":"蓝奏云已掉线，请重新登录"]};throw AppleError("自动备份失败：\(msg)")}
+        catch{let msg=error.localizedDescription;if msg.contains("登录状态已失效") || msg.contains("尚未登录") || msg.contains("重新登录") || msg.contains("已掉线"){c.clearSession();return ["status":"offline","message":"蓝奏云已掉线，请重新登录"]};return ["status":"error","message":"自动备份失败：\(msg)"]}
     }
 }

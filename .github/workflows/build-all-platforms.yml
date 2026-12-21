@@ -289,8 +289,9 @@ jobs:
         run: |
           set -euo pipefail
           APP="build/macos/Build/Products/Release/YouMuMacOS.app"
-          VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")
+          VERSION=$(grep -oE 'packageVersion = "[^"]+"' desktopApp/build.gradle.kts | head -n 1 | cut -d'"' -f2)
           echo "macOS version: $VERSION"
+          plutil -p "$APP/Contents/Info.plist" | head -n 40 || true
           rm -rf dist build/mac-stage build/mac-pkg-root
           mkdir -p dist build/mac-stage build/mac-pkg-root
           cp -R "$APP" "build/mac-pkg-root/优幕.app"
@@ -335,7 +336,7 @@ jobs:
           set -euo pipefail
           APP="build/ios/Build/Products/Release-iphoneos/YouMuIOS.app"
           ls -la "$APP"
-          VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist" || echo 1.0.9)
+          VERSION=$(grep -oE 'packageVersion = "[^"]+"' desktopApp/build.gradle.kts | head -n 1 | cut -d'"' -f2)
           echo "iOS version: $VERSION"
           rm -rf dist && mkdir -p dist/Payload
           cp -R "$APP" dist/Payload/
