@@ -33,8 +33,27 @@ fun main(args: Array<String>) {
                     "cast.manual" -> core.manualAppleCast(p.getString("location"))
                     "apple.exportModules" -> core.modules.exportBundle(p.getJSONArray("ids").let { a -> (0 until a.length()).map{a.getString(it)} }).let { JSONObject().put("name",it.fileName).put("base64",Base64.getEncoder().encodeToString(it.bytes)) }
                     "apple.chooseDownloadFolder" -> core.downloads.changePath(File(p.getString("path")))
-                    // Never offer a Windows EXE or Android APK to macOS.
-                    "app.remoteConfig" -> JSONObject().put("currentVersion",AppTransfer.VERSION).put("newer",false).put("direct",false).put("notice",JSONObject())
+                    "apple.exportLiveSources" -> {
+                        val ids = (0 until (p.optJSONArray("ids")?.length() ?: 0)).map { p.optJSONArray("ids")!!.getString(it) }.toSet()
+                        val payload = core.liveSources.export(ids).toString().toByteArray(Charsets.UTF_8)
+                        val bytes = java.io.ByteArrayOutputStream()
+                        java.util.zip.ZipOutputStream(bytes).use { zip ->
+                            zip.putNextEntry(java.util.zip.ZipEntry("live-sources.json"))
+                            zip.write(payload)
+                            zip.closeEntry()
+                        }
+                        JSONObject().put("name", "优幕-直播源.zip").put("base64", Base64.getEncoder().encodeToString(bytes.toByteArray()))
+                    }
+                    "logs.posterDiagnostics" -> {
+                        val dir = File(core.store.dir.absolutePath)
+                        val lines = mutableListOf<String>()
+                        listOf(File(dir, "logs/app.log"), File(dir, "startup.log"), File(dir, "logs/crash.log")).forEach { f ->
+                            if (f.isFile) runCatching { lines += f.readLines(Charsets.UTF_8).filter { it.contains(" poster ", true) }.takeLast(40) }
+                        }
+                        if (lines.isEmpty()) "暂无封面诊断" else lines.takeLast(60).joinToString("\n")
+                    }
+                    // Never offer a Windows EXE or Android APK to macOS, but keep remote notice + theme switching.
+                    "app.remoteConfig" -> core.remoteApp.check().put("newer",false).put("direct",false).put("url","")
                     else -> null
                 }
                 if(value!=null) JSONObject().put("ok",true).put("data",value) else JSONObject(core.dispatch(method,p.toString()))

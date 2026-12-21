@@ -135,7 +135,7 @@ class LogVarRuntime(private val store: Store, private val platform: String) {
         .put("running", portOpen()).put("nodeAvailable", nodeAvailable()).put("launchReady", launchReady()).put("platform", platform)
     fun download(): JSONObject = synchronized(lock) {
         if (installActive || phase in listOf("resolving", "downloading", "extracting", "canceling")) return@synchronized status()
-        require(platform == "windows") { "安卓端已停用下载运行第三方本地程序，请配置可信远程弹幕服务" }
+        require(platform in listOf("android", "windows")) { "不支持的运行平台" }
         canceled = false; serviceError = ""; lastStartFailureAt = 0L; received = 0; total = -1; speed = 0; lastDataAt = System.nanoTime(); error = ""; phase = "resolving"; component = ""; componentIndex = 0; installActive = true
         worker.execute { install() }
         status()
@@ -253,7 +253,6 @@ class LogVarRuntime(private val store: Store, private val platform: String) {
         val c = settings()
         require(c.optBoolean("enabled")) { "请先开启弹幕匹配" }
         if (c.optString("remote").isNotEmpty()) return true
-        require(platform != "android") { "安卓端仅支持可信远程弹幕服务" }
         return synchronized(serviceLock) {
             require(settings().optBoolean("enabled")) { "弹幕匹配已关闭" }
             if (portOpen()) { serviceError = ""; lastStartFailureAt = 0L; return@synchronized true }

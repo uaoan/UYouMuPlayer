@@ -1,0 +1,9 @@
+{
+  "format": "youmu-theme",
+  "schema": 1,
+  "id": "noel",
+  "name": "圣诞 · Noel",
+  "desc": "暖红圣诞夜 · 雪松金铃与礼物图标",
+  "version": "1.0.0",
+  "entry": "theme.css"
+}

@@ -19,7 +19,7 @@ import java.util.zip.ZipFile
 import kotlin.concurrent.thread
 
 const val APP_NAME = "优幕"
-const val APP_VERSION = "1.0.8"
+const val APP_VERSION = "1.0.9"
 const val APP_EXE = "优幕.exe"
 const val UNINSTALL_KEY = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\优幕"
 

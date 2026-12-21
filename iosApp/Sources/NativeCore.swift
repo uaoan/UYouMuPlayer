@@ -22,7 +22,7 @@ final class NativeCore: NSObject, AppleBackend, URLSessionDownloadDelegate, @unc
     }catch{completion(.failure(error))}}}
     func stop(){queue.async{self.running.values.forEach{$0.cancel()};self.session.invalidateAndCancel();self.cast?.close();self.server?.stop()}}
     func request(_ method:String,_ params:JSON,_ completion:@escaping(JSON)->Void){
-        let target=method.hasPrefix("category.") ? discoveryQueue : ["net.request","app.remoteConfig","app.updateLog"].contains(method) ? networkQueue : queue
+        let target=method.hasPrefix("category.") ? discoveryQueue : (["net.request","app.remoteConfig","app.updateLog","modules.probe","noticeImage.read","noticeImage.write","logvar.search","logvar.episodes","logvar.comments","logvar.episodeStats"].contains(method) || method.hasPrefix("cloudBackup.")) ? networkQueue : queue
         target.async{do{completion(success(try self.handle(method,params)))}catch let e as RuleLogin{completion(["ok":false,"error":e.message,"loginRequired":true])}catch{completion(failure(error))}}
     }
     private func file(_ name:String)->URL{root.appendingPathComponent(name+".json")}
@@ -60,10 +60,12 @@ final class NativeCore: NSObject, AppleBackend, URLSessionDownloadDelegate, @unc
     private func resolve(_ p:JSON)throws->Any{let c=p.o("chapter");return try source(p.s("source"),"resolveMedia",[["source":p.s("source"),"dramaId":p.s("dramaId"),"dramaTitle":p.s("dramaTitle"),"chapter":c,"index":c.n("currentEpisode",p.n("index",1)),"downloadQuality":0]])}
     private func handle(_ method:String,_ p:JSON)throws->Any{
         switch method{
-        case "app.info":return ["platform":"ios","name":"优幕","version":"1.0.7","proxyBase":server.base,"proxyToken":server.token,"dataDir":root.path,"nativeWindowDecorations":true]
+        case "app.info":return ["platform":"ios","name":"优幕","version":"1.0.9","proxyBase":server.base,"proxyToken":server.token,"dataDir":root.path,"nativeWindowDecorations":true]
         case "settings.all":return obj("settings")
         case "settings.get":return obj("settings")[p.s("key")] ?? NSNull()
-        case "settings.set":var s=obj("settings");s[p.s("key")]=p["value"];try save("settings",s);if p.s("key")=="downloadThreads"{pump()};return true
+        case "settings.set":let key=p.s("key");var s=obj("settings");s[key]=p["value"];try save("settings",s);noteUserThemeSetting(key,p["value"]);if key=="downloadThreads"{pump()};return true
+        case "themes.list":return listThemes()
+        case "themes.css":return try themeCss(p.s("id"))
         case "home.snapshot.get":return obj("home-snapshot")
         case "home.snapshot.save":let snapshot=p.o("snapshot");guard try jsonData(snapshot).count<=2*1024*1024 else{throw AppleError("首页缓存过大")};try save("home-snapshot",snapshot);return true
         case "danmaku.fetch":return try fetchDanmaku(p)
@@ -137,6 +139,33 @@ final class NativeCore: NSObject, AppleBackend, URLSessionDownloadDelegate, @unc
         case "cast.command":return try cast.command(p)
         case "proxy.speed":return NSNull()
         case "net.request":let url=try httpURL(p.s("url"));var req=URLRequest(url:url,timeoutInterval:Double(max(1000,min(p.n("timeoutMs",15000),60000)))/1000);req.httpMethod=p.s("method","GET");for(k,v) in p.o("headers"){req.setValue(String(describing:v),forHTTPHeaderField:k)};if !p.s("body").isEmpty{req.httpBody=Data(p.s("body").utf8)};let (d,r)=try BlockingHTTP.fetch(req,limit:32*1024*1024);return ["status":r.statusCode,"body":try text(d),"finalUrl":r.url?.absoluteString ?? url.absoluteString]
+        case "noticeImage.read":return ["png":noticeImageRead(p.n("slot"),p.s("url")) ?? NSNull()]
+        case "noticeImage.write":return try noticeImageWrite(p.n("slot"),p.s("url"),p.s("png"))
+        case "modules.probe":return try probeModule(p.s("id"))
+        case "logvar.settings":return logvarSettings()
+        case "logvar.configure":return try logvarConfigure(p)
+        case "logvar.status":return logvarStatus()
+        case "logvar.download":throw AppleError("iOS 端暂不提供本地 Node 运行环境，请在弹幕设置中填写远程服务地址")
+        case "logvar.cancel":return true
+        case "logvar.start":return try logvarStart(p.b("force"))
+        case "logvar.stop":return true
+        case "logvar.search":return try logvarSearch(p)
+        case "logvar.episodes":return try logvarEpisodes(p)
+        case "logvar.comments":return try logvarComments(p)
+        case "logvar.episodeStats":return try logvarEpisodeStats(p)
+        case "logvar.match":return try logvarMatch(p)
+        case "cloudBackup.status":return cloudBackupStatus()
+        case "cloudBackup.login":return try cloudBackupLogin(p.s("username"),p.s("password"))
+        case "cloudBackup.logout":return cloudBackupLogout()
+        case "cloudBackup.list":return try cloudBackupList()
+        case "cloudBackup.backup":return try cloudBackupBackup(p.o("selected"),p.b("overwrite",true))
+        case "cloudBackup.restore":return try cloudBackupRestore(p.s("fileId"))
+        case "cloudBackup.setAuto":return cloudBackupSetAuto(p.b("enabled"))
+        case "cloudBackup.autoBackup":return cloudBackupAutoBackup()
+        case "downloads.migration.status":return ["active":false,"supported":false]
+        case "downloads.migration.start","downloads.migration.cancel":throw AppleError("缓存迁移仅支持 Windows 桌面端")
+        case "kernels.list":return [JSON]()
+        case "kernels.install","kernels.remove","kernels.select":throw AppleError("内核加速仅支持 Windows 桌面端")
         default:throw AppleError("iOS 暂未移植接口：\(method)")
         }
     }
@@ -260,8 +289,86 @@ final class NativeCore: NSObject, AppleBackend, URLSessionDownloadDelegate, @unc
     }
     private func remoteConfig()throws->JSON {
         guard let data=try jsonRequest(Self.configBase+"app.json",fresh:true,limit:512*1024) as? JSON else{throw AppleError("公告配置无效")}
-        let update=data.o("update"),url=update.s("iosUrl"),valid=(try? httpURL(url))?.scheme=="https",version="1.0.7"
-        return ["currentVersion":version,"notice":data.o("notice"),"update":update,"url":valid ? url:"","newer":valid && validVersion(update.s("version")) && compareVersion(update.s("version"),version)>0,"direct":false]
+        let update=data.o("update"),url=update.s("iosUrl"),valid=(try? httpURL(url))?.scheme=="https",version="1.0.9"
+        return ["currentVersion":version,"notice":data.o("notice"),"update":update,"url":valid ? url:"","newer":valid && validVersion(update.s("version")) && compareVersion(update.s("version"),version)>0,"direct":false,"theme":applyRemoteTheme(data)]
+    }
+    // MARK: - Theme packages & remote theme switching
+    private static let builtinThemes:Set<String>=["studio","classic","glass","bloom","mono","aurora","paper","noir","retro","tide","silk","orbit","prism","canvas","zenith"]
+    private var themesRoot:URL{root.appendingPathComponent("themes",isDirectory:true)}
+    private func validThemeId(_ raw:String)->String?{let id=raw.trimmingCharacters(in:.whitespacesAndNewlines);return id.range(of:"^[A-Za-z0-9_-]{1,48}$",options:.regularExpression) != nil ? id:nil}
+    private func themeDir(_ id:String)->URL{themesRoot.appendingPathComponent(id,isDirectory:true)}
+    private func listThemes()->[JSON]{
+        let fm=FileManager.default;let dirs:[URL]=(try? fm.contentsOfDirectory(at:themesRoot,includingPropertiesForKeys:nil)) ?? []
+        var out:[JSON]=[]
+        for d in dirs{
+            guard let id=validThemeId(d.lastPathComponent),fm.fileExists(atPath:d.appendingPathComponent("theme.css").path),let info=(try? decodeJSON(Data(contentsOf:d.appendingPathComponent("theme.json")))) as? JSON else{continue}
+            var meta=info;meta["id"]=id;meta["downloaded"]=true;out.append(meta)
+        }
+        return out.sorted{$0.n("installedAt")<$1.n("installedAt")}
+    }
+    private func themeCss(_ raw:String)throws->String{
+        guard let id=validThemeId(raw) else{throw AppleError("主题 ID 无效")}
+        let f=themeDir(id).appendingPathComponent("theme.css");guard let d=try? Data(contentsOf:f),d.count<=4*1024*1024 else{throw AppleError("主题未安装")}
+        return try text(d)
+    }
+    private func installThemeZip(_ data:Data,fallbackId:String?,fallbackName:String?,source:String)throws->JSON{
+        guard data.count<=8*1024*1024 else{throw AppleError("主题包超过 8 MB")}
+        let archive=try Archive(data:data,accessMode:.read);var files:[String:Data]=[:];var total=0;var count=0
+        for e in archive{
+            count+=1;guard count<=200,e.uncompressedSize<=4*1024*1024 else{throw AppleError("主题包条目超限")};guard e.type == .file else{continue}
+            let path=e.path.replacingOccurrences(of:"\\",with:"/"),bits=path.split(separator:"/",omittingEmptySubsequences:true)
+            guard !path.hasPrefix("/"),!bits.contains("..") else{throw AppleError("主题包路径无效")}
+            guard let last=bits.last,["theme.json","theme.css"].contains(String(last)) else{continue}
+            let key=String(last);guard files[key]==nil else{throw AppleError("主题包存在重复文件")}
+            var content=Data();_ = try archive.extract(e,consumer:{chunk in total+=chunk.count;guard total<=16*1024*1024,content.count+chunk.count<=4*1024*1024 else{throw AppleError("主题包解压超限")};content.append(chunk)});files[key]=content
+        }
+        guard let cssData=files["theme.css"] else{throw AppleError("主题包缺少 theme.css")}
+        let css=try text(cssData);guard !css.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{throw AppleError("主题样式为空")}
+        var manifest:JSON=[:];if let md=files["theme.json"],let obj=(try? decodeJSON(md)) as? JSON{manifest=obj}
+        guard let id=validThemeId(manifest.s("id")) ?? validThemeId(fallbackId ?? "") else{throw AppleError("主题 ID 无效")}
+        let manifestName=manifest.s("name").trimmingCharacters(in:.whitespacesAndNewlines),remoteName=(fallbackName ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
+        let displayName=!remoteName.isEmpty ? String(remoteName.prefix(60)):(!manifestName.isEmpty ? String(manifestName.prefix(60)):id),desc=manifest.s("desc").trimmingCharacters(in:.whitespacesAndNewlines)
+        var meta:JSON=["format":"youmu-theme","schema":1,"id":id,"name":displayName,"desc":desc.isEmpty ? "已下载主题":String(desc.prefix(200)),"version":manifest.s("version").isEmpty ? "1.0.8":manifest.s("version"),"entry":"theme.css","source":source,"installedAt":stamp(),"downloaded":true]
+        if !manifestName.isEmpty{meta["packageName"]=manifestName}
+        let dir=themeDir(id);try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+        try cssData.write(to:dir.appendingPathComponent("theme.css"),options:.atomic);try jsonData(meta).write(to:dir.appendingPathComponent("theme.json"),options:.atomic);return meta
+    }
+    private func normalizedThemeColor(_ raw:String)->String?{
+        let v=raw.trimmingCharacters(in:.whitespacesAndNewlines).lowercased();if v.isEmpty{return nil}
+        if v.contains("浅") || v.contains("light"){return "light"};if v.contains("深") || v.contains("dark"){return "dark"};if v.contains("系统") || v.contains("system") || v.contains("auto") || v.contains("自动"){return "system"};return nil
+    }
+    private func noteUserThemeSetting(_ key:String,_ value:Any?){
+        var s=obj("settings");guard s.b("remoteThemeActive") else{return}
+        if key=="appearance",let v=value as? String,!v.isEmpty,v != s.s("remoteThemeId"){s["remoteThemePrevAppearance"]=v;try? save("settings",s)}
+        else if key=="theme",let v=value as? String,v != s.s("remoteThemeAppliedColor",s.s("theme","system")){s["remoteThemePrevColor"]=v;try? save("settings",s)}
+    }
+    private func applyRemoteTheme(_ data:JSON)->JSON{
+        guard let cfg=data["theme"] as? JSON else{return [:]}
+        var out=cfg;let settings=obj("settings")
+        if cfg.b("themeSwitch"){
+            out["applied"]=false
+            guard let id=validThemeId(cfg.s("currentTheme")) else{out["error"]="远程主题 ID 无效";return out}
+            let pkg=cfg.o("theme"),url=pkg.s("download").trimmingCharacters(in:.whitespacesAndNewlines),name=pkg.s("name").trimmingCharacters(in:.whitespacesAndNewlines)
+            var installed=FileManager.default.fileExists(atPath:themeDir(id).appendingPathComponent("theme.css").path) || (url.isEmpty && Self.builtinThemes.contains(id)),targetId=id,errorMessage:String?=nil
+            if !url.isEmpty{do{
+                let u=try httpURL(url);guard u.scheme?.lowercased()=="https" else{throw AppleError("主题下载地址必须使用 HTTPS")}
+                let meta=try installThemeZip(try fetch(url,limit:8*1024*1024),fallbackId:id,fallbackName:name,source:url);targetId=validThemeId(meta.s("id")) ?? id;installed=true
+            }catch{errorMessage=error.localizedDescription}}
+            out["installed"]=installed;if let e=errorMessage{out["error"]=e};guard installed else{return out}
+            let color=normalizedThemeColor(cfg.s("color"));var s=settings
+            if !s.b("remoteThemeActive"){s["remoteThemePrevAppearance"]=s.s("appearance","studio");s["remoteThemePrevColor"]=s.s("theme","system")}
+            s["appearance"]=targetId;if let c=color{s["theme"]=c}
+            s["remoteThemeActive"]=true;s["remoteThemeId"]=targetId;s["remoteThemeColor"]=cfg.s("color");s["remoteThemeAppliedColor"]=color ?? s.s("theme","system")
+            do{try save("settings",s);out["applied"]=true;out["targetTheme"]=targetId;out["targetColor"]=color ?? s.s("theme","system")}catch{out["error"]=error.localizedDescription}
+            return out
+        }
+        if settings.b("remoteThemeActive"){
+            let prevAppearance=settings.s("remoteThemePrevAppearance","studio"),prevColor=settings.s("remoteThemePrevColor","system");var s=settings
+            s["appearance"]=prevAppearance;s["theme"]=prevColor;s["remoteThemeActive"]=false
+            for k in ["remoteThemeId","remoteThemeColor","remoteThemeAppliedColor"]{s.removeValue(forKey:k)}
+            do{try save("settings",s);out["restored"]=true;out["targetTheme"]=prevAppearance;out["targetColor"]=prevColor}catch{out["error"]=error.localizedDescription}
+        }else{out["restored"]=false}
+        return out
     }
     private func liveChecked(_ p:JSON,_ id:String)throws->JSON {
         let name=p.s("name").trimmingCharacters(in:.whitespacesAndNewlines),url=p.s("url").trimmingCharacters(in:.whitespacesAndNewlines),content=p.s("text")
@@ -293,4 +400,453 @@ final class NativeCore: NSObject, AppleBackend, URLSessionDownloadDelegate, @unc
     func urlSession(_ session:URLSession,downloadTask:URLSessionDownloadTask,didWriteData bytesWritten:Int64,totalBytesWritten:Int64,totalBytesExpectedToWrite:Int64){queue.async{guard let id=self.taskIDs[downloadTask.taskIdentifier],let i=self.downloads.firstIndex(where:{$0.s("id")==id&&$0.s("status")=="downloading"})else{return};let now=stamp(),last=self.timing[id] ?? (now,0);self.downloads[i]["bytes"]=totalBytesWritten;self.downloads[i]["total"]=max(0,totalBytesExpectedToWrite);self.downloads[i]["progress"]=totalBytesExpectedToWrite>0 ? min(100,Double(totalBytesWritten)*100/Double(totalBytesExpectedToWrite)):0;if now-last.0>=500{self.downloads[i]["speed"]=max(0,(totalBytesWritten-last.1)*1000/max(1,now-last.0));self.timing[id]=(now,totalBytesWritten)}}}
     func urlSession(_ session:URLSession,downloadTask:URLSessionDownloadTask,didFinishDownloadingTo location:URL){queue.sync{guard let id=taskIDs[downloadTask.taskIdentifier],let i=downloads.firstIndex(where:{$0.s("id")==id&&$0.s("status")=="downloading"})else{return};do{guard let r=downloadTask.response as? HTTPURLResponse,(200..<300).contains(r.statusCode),!(r.mimeType ?? "").contains("html"),!(r.mimeType ?? "").contains("mpegurl")else{throw AppleError("媒体服务器未返回视频")};let handle=try FileHandle(forReadingFrom:location);let header=try handle.read(upToCount:12) ?? Data();try handle.close();guard header.count>=12, String(data:header.dropFirst(4).prefix(4),encoding:.ascii)=="ftyp" else{throw AppleError("iOS 当前仅支持普通 MP4 文件缓存")};let dest=mediaFile(id);try FileManager.default.createDirectory(at:dest.deletingLastPathComponent(),withIntermediateDirectories:true);if FileManager.default.fileExists(atPath:dest.path){try FileManager.default.removeItem(at:dest)};try FileManager.default.moveItem(at:location,to:dest);let size=(try FileManager.default.attributesOfItem(atPath:dest.path)[.size] as? NSNumber)?.int64Value ?? 0;guard size>0 else{throw AppleError("空视频文件")};downloads[i]["status"]="completed";downloads[i]["progress"]=100;downloads[i]["bytes"]=size;downloads[i]["total"]=size;downloads[i]["speed"]=0;try save("downloads",downloads)}catch{downloads[i]["status"]="error";downloads[i]["error"]=error.localizedDescription;try? save("downloads",downloads)}}}
     func urlSession(_ session:URLSession,task:URLSessionTask,didCompleteWithError error:Error?){queue.async{guard let id=self.taskIDs.removeValue(forKey:task.taskIdentifier)else{return};self.running.removeValue(forKey:id);self.timing.removeValue(forKey:id);if let i=self.downloads.firstIndex(where:{$0.s("id")==id&&$0.s("status")=="downloading"}){self.downloads[i]["status"]="error";self.downloads[i]["error"]=error?.localizedDescription ?? "下载未完成";self.downloads[i]["speed"]=0;try? self.save("downloads",self.downloads)};self.pump()}}
+}
+
+
+// MARK: - iOS network ports: cloud backup (Lanzou), notice images, source probe, LogVar remote API
+fileprivate func iosRx(_ pattern:String,_ options:NSRegularExpression.Options=[]) -> NSRegularExpression { (try? NSRegularExpression(pattern:pattern,options:options)) ?? (try! NSRegularExpression(pattern:"(?!)")) }
+fileprivate func iosRxFirst(_ text:String,_ pattern:String,_ group:Int=1,_ options:NSRegularExpression.Options=[]) -> String? {
+    let ns=text as NSString;guard let m=iosRx(pattern,options).firstMatch(in:text,range:NSRange(location:0,length:ns.length)),group < m.numberOfRanges else{return nil}
+    let r=m.range(at:group);return r.location == NSNotFound ? nil:ns.substring(with:r)
+}
+fileprivate func iosDecodeEntities(_ s:String)->String {
+    s.replacingOccurrences(of:"&amp;",with:"&").replacingOccurrences(of:"&lt;",with:"<").replacingOccurrences(of:"&gt;",with:">").replacingOccurrences(of:"&quot;",with:"\"").replacingOccurrences(of:"&nbsp;",with:" ").replacingOccurrences(of:"&#0?39;",with:"'",options:.regularExpression)
+}
+fileprivate func iosStripComments(_ html:String)->String { html.replacingOccurrences(of:"<!--[\\s\\S]*?-->",with:"",options:.regularExpression).replacingOccurrences(of:"/\\*[\\s\\S]*?\\*/",with:"",options:.regularExpression) }
+fileprivate func iosFormEncode(_ fields:[String:String])->String {
+    var c=URLComponents();c.queryItems=fields.keys.sorted().map{URLQueryItem(name:$0,value:fields[$0]!)};return c.percentEncodedQuery ?? fields.map{"\($0.key)=\($0.value)"}.joined(separator:"&")
+}
+fileprivate func iosURLEncode(_ s:String)->String { var c=URLComponents();c.queryItems=[URLQueryItem(name:"v",value:s)];let q=c.percentEncodedQuery ?? "";return q.hasPrefix("v=") ? String(q.dropFirst(2)):"" }
+fileprivate func iosResolveUrl(_ base:String,_ rel:String)->String {
+    let r=rel.trimmingCharacters(in:.whitespacesAndNewlines);if r.hasPrefix("http://") || r.hasPrefix("https://") {return r};if r.hasPrefix("//"){return "https:"+r}
+    if let b=URL(string:base),let u=URL(string:r,relativeTo:b){return u.absoluteURL.absoluteString};return r
+}
+fileprivate func iosSizeToBytes(_ text:String)->Int64 {
+    let m=text.replacingOccurrences(of:",",with:"").trimmingCharacters(in:.whitespacesAndNewlines)
+    guard let r=iosRxFirst(m,"^([\\d.]+)\\s*([BKMGTP]?)",1,[.caseInsensitive]),let n=Double(r) else{return 0}
+    let unit=(iosRxFirst(m,"^([\\d.]+)\\s*([BKMGTP]?)",2,[.caseInsensitive]) ?? "").uppercased()
+    let exponents:[String:Double]=["K":1,"M":2,"G":3,"T":4,"P":5];let e=exponents[unit] ?? 0;return Int64((n*Foundation.pow(1024.0,e)).rounded())
+}
+
+final class IOSLanzouResponse { let status:Int;let data:Data;let headers:[String:String];let url:String
+    init(_ status:Int,_ data:Data,_ headers:[String:String],_ url:String){self.status=status;self.data=data;self.headers=headers;self.url=url}
+    var text:String {String(data:data,encoding:.utf8) ?? ""}
+    func header(_ name:String)->String? {headers.first{$0.key.lowercased()==name.lowercased()}?.value}
+}
+
+/// Swift port of shared LanzouClient for iOS cloud backup.
+final class IOSLanzouClient {
+    static let UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    static let origin="https://pc.woozooo.com"
+    static let doupload="https://pc.woozooo.com/doupload.php"
+    static let mydisk="https://pc.woozooo.com/mydisk.php?item=files&action=index"
+    static let loginURL="https://up.woozooo.com/mlogin.php"
+    static let uploadURL="https://pc.woozooo.com/html5up.php"
+    static let pos=[15,35,29,24,33,16,1,38,10,9,19,31,40,27,22,23,25,13,6,11,39,18,20,8,14,21,32,26,2,30,7,4,17,5,3,28,34,37,12,36]
+    static let seed="3000176000856006061501533003690027800375"
+    private let sessionURL:URL
+    var cookies:[String:String]=[:], uid="", vei="", username="", lastErrorCode=""
+    init(_ sessionURL:URL){self.sessionURL=sessionURL;loadSession()}
+    var isLoggedIn:Bool {!(cookies["ylogin"] ?? "").isEmpty || !(cookies["phpdisk_info"] ?? "").isEmpty}
+    private func loadSession(){guard let d=try? Data(contentsOf:sessionURL),let o=(try? decodeJSON(d)) as? JSON else{return};if let c=o["cookies"] as? JSON{for(k,v) in c{let s=String(describing:v);if !s.isEmpty{cookies[k]=s}}};uid=o.s("uid");vei=o.s("vei");username=o.s("username")}
+    private func saveSession(){let o:JSON=["cookies":cookies,"uid":uid,"vei":vei,"username":username];try? jsonData(o).write(to:sessionURL,options:.atomic)}
+    func clearSession(){cookies[:]=[:];uid="";vei="";username="";lastErrorCode="";try? FileManager.default.removeItem(at:sessionURL)}
+    private func cookieHeader(_ extra:String?=nil)->String{cookies.filter{!$0.value.isEmpty}.map{"\($0.key)=\($0.value)"}.joined(separator:"; ")}
+    static func extractArg1(_ text:String)->String? {guard text.contains("acw_sc__v2") else{return nil};return iosRxFirst(text,"arg1\\s*=\\s*'([0-9A-Fa-f]{10,})'")}
+    static func acwScV2(_ arg1:String)->String {
+        let chars=Array(arg1);guard chars.count>=2 else{return ""};var out=[Character?](repeating:nil,count:pos.count)
+        for(i,ch) in chars.enumerated(){var p=pos.firstIndex(of:i+1);if p==nil{p=pos.count-1};out[p!]=ch}
+        let scrambled=out.compactMap{$0};let seedChars=Array(seed);let sc=scrambled;let len=min(sc.count,seedChars.count);var res="";var i=0
+        while i+1<len {let a=UInt8(String(sc[i...i+1]),radix:16) ?? 0;let b=UInt8(String(seedChars[i...i+1]),radix:16) ?? 0;res += String(format:"%02x",a ^ b);i += 2}
+        return res
+    }
+    private func absorb(_ raw:String?){
+        guard let raw=raw,!raw.isEmpty else{return}
+        for part in raw.components(separatedBy:", ") {let first=part.components(separatedBy:";").first ?? "";if let eq=first.firstIndex(of:"="){let n=String(first[..<eq]).trimmingCharacters(in:.whitespaces);let v=String(first[first.index(after:eq)...]).trimmingCharacters(in:.whitespaces);if !n.isEmpty{cookies[n]=v}}}
+    }
+    private func execute(_ url:String,_ method:String="GET",_ headers:[String:String]=[:],_ form:[String:String]?=nil,_ body:Data?=nil,_ contentType:String?=nil,_ follow:Bool=true,_ timeout:TimeInterval=30,_ maxBytes:Int=64*1024*1024)throws->IOSLanzouResponse {
+        guard let u=URL(string:url) else{throw AppleError("无效蓝奏云地址")}
+        var req=URLRequest(url:u,timeoutInterval:timeout);req.httpMethod=method;req.setValue(Self.UA,forHTTPHeaderField:"User-Agent");req.setValue("zh-CN,zh;q=0.9,en;q=0.8",forHTTPHeaderField:"Accept-Language")
+        for(k,v) in headers where !v.isEmpty{req.setValue(v,forHTTPHeaderField:k)}
+        if let b=body{req.httpBody=b;if let ct=contentType{req.setValue(ct,forHTTPHeaderField:"Content-Type")}}
+        else if let f=form,method != "GET"{let enc=iosFormEncode(f);req.httpBody=Data(enc.utf8);req.setValue("application/x-www-form-urlencoded; charset=UTF-8",forHTTPHeaderField:"Content-Type")}
+        let fetched:(Data,HTTPURLResponse)
+        do{fetched=try BlockingHTTP.fetch(req,limit:maxBytes,follow:follow,allow:{_ in true})}catch let e as AppleError{if e.message.contains("超时"){throw AppleError("请求蓝奏云超时，请检查网络后重试")};throw AppleError("无法连接蓝奏云：\(e.message)")}catch{throw AppleError("无法连接蓝奏云：\(error.localizedDescription)")}
+        let data=fetched.0,resp=fetched.1
+        var setCookies:[String]=[];for(k,v) in resp.allHeaderFields where String(describing:k).lowercased()=="set-cookie"{setCookies.append(String(describing:v))}
+        if setCookies.isEmpty,let single=resp.value(forHTTPHeaderField:"Set-Cookie"){setCookies.append(single)}
+        for sc in setCookies{absorb(sc)}
+        var hs:[String:String]=[:];for(k,v) in resp.allHeaderFields{hs[String(describing:k)]=String(describing:v)}
+        let res=IOSLanzouResponse(resp.statusCode,data,hs,resp.url?.absoluteString ?? url)
+        if isLoggedIn{saveSession()}
+        return res
+    }
+    private func requestText(_ url:String,_ method:String="GET",_ headers:[String:String]=[:],_ form:[String:String]?=nil,_ follow:Bool=true,_ sendSession:Bool=true,_ cookieOverride:String?=nil,_ persistSession:Bool=true,_ maxRetries:Int=4,_ timeout:TimeInterval=30,_ handleWaf:Bool=true)throws->IOSLanzouResponse {
+        for _ in 0..<maxRetries {
+            var h=headers;if h["Referer"] == nil{h["Referer"]=Self.origin+"/mydisk.php"}
+            let cookie=cookieOverride ?? (sendSession ? cookieHeader():"");if !cookie.isEmpty{h["Cookie"]=cookie}
+            let res=try execute(url,method,h,form,nil,nil,follow,timeout)
+            if let arg1=Self.extractArg1(res.text),handleWaf{cookies["acw_sc__v2"]=Self.acwScV2(arg1);continue}
+            if isLoggedIn && persistSession && cookieOverride == nil{saveSession()}
+            return res
+        }
+        lastErrorCode="WAF_BLOCKED";throw AppleError("被蓝奏云人机校验拦截，请稍后重试")
+    }
+    private func parseJSON(_ text:String,_ label:String)throws->JSON {guard let obj=(try? decodeJSON(Data(text.utf8))) as? JSON else{throw AppleError("\(label)返回了无法解析的内容：\(String(text.prefix(120)))")};return obj}
+    private func jsMap(_ text:String)->[String:String] {
+        var out:[String:String]=[:];guard let re=try? NSRegularExpression(pattern:"(['\"])([A-Za-z_$][\\w$]*)\\1\\s*:\\s*(['\"])([^'\"]*)\\3") else{return out}
+        let ns=text as NSString;for m in re.matches(in:text,range:NSRange(location:0,length:ns.length)) where m.numberOfRanges>4{out[ns.substring(with:m.range(at:2))]=ns.substring(with:m.range(at:4))};return out
+    }
+    func login(_ user:String,_ pass:String)throws->JSON {
+        let u=user.trimmingCharacters(in:.whitespacesAndNewlines);guard !u.isEmpty && !pass.isEmpty else{throw AppleError("请输入蓝奏云账号和密码")}
+        clearSession();let form=["task":"3","uid":u,"pwd":pass,"setSessionId":"","setSig":"","setScene":"","setTocen":"","formhash":""]
+        let res=try requestText(Self.loginURL,"POST",["Origin":Self.origin,"Referer":Self.origin+"/"],form,false,true,nil,false)
+        guard let data=(try? decodeJSON(Data(res.text.utf8))) as? JSON else{throw AppleError("登录接口返回异常，请稍后重试")}
+        guard data.n("zt",-1) == 1 else{let msg=data.s("info");clearSession();throw AppleError(msg.isEmpty ? "账号或密码错误":msg)}
+        guard isLoggedIn else{clearSession();throw AppleError("登录响应中缺少会话凭证，请稍后重试")}
+        uid=(data["id"] == nil || data["id"] is NSNull) ? "":data.s("id");username=data.s("username");if username.isEmpty{username=u}
+        do{try loadUidVei()}catch{if uid.isEmpty{uid=cookies["ylogin"] ?? ""}}
+        if username.isEmpty{username=u};saveSession();return ["loggedIn":true,"username":username,"uid":uid]
+    }
+    func logout(){_ = try? requestText(Self.origin+"/account.php?action=logout",persistSession:false);clearSession()}
+    private func loadUidVei()throws {
+        let res=try requestText(Self.mydisk,persistSession:false,follow:false);if (300..<400).contains(res.status){throw AppleError("登录状态已失效，请重新登录")}
+        let html=iosStripComments(res.text);let map=jsMap(html);var u=map["uid"] ?? ""
+        if u.isEmpty{u=iosRxFirst(html,"[?&]uid=(\\d+)") ?? iosRxFirst(html,"\\buid\\s*[=:]\\s*['\"]?(\\d+)") ?? ""}
+        if u.isEmpty{u=cookies["ylogin"] ?? ""};let v=map["vei"] ?? "";if !u.isEmpty{uid=u};if !v.isEmpty{vei=v}
+    }
+    private func ensureLogin()throws {guard isLoggedIn else{lastErrorCode="NOT_LOGGED_IN";throw AppleError("尚未登录蓝奏云，请先登录账号")}}
+    private func doupload(_ params:[String:String])throws->JSON {
+        try ensureLogin();var qs:[String]=[];if !uid.isEmpty{qs.append("uid="+iosURLEncode(uid))};if !vei.isEmpty{qs.append("vei="+iosURLEncode(vei))}
+        let url=qs.isEmpty ? Self.doupload:Self.doupload+"?"+qs.joined(separator:"&")
+        let res=try requestText(url,"POST",["X-Requested-With":"XMLHttpRequest","Origin":Self.origin,"Referer":Self.origin+"/mydisk.php?item=files&action=index"],params)
+        let data=try parseJSON(res.text,"doupload.php");if data.n("zt",-1)==9{lastErrorCode="AUTH_EXPIRED";throw AppleError("登录状态已失效，请重新登录")};return data
+    }
+    private func folderList(_ folderId:String)throws->[JSON] {
+        let data=try doupload(["task":"47","folder_id":folderId]);let arr=data["text"] as? [JSON] ?? []
+        return arr.compactMap{o -> JSON? in guard o["fol_id"] != nil,!(o["fol_id"] is NSNull)else{return nil};return ["id":o.s("fol_id"),"name":iosDecodeEntities(o.s("name"))]}
+    }
+    private func fileList(_ folderId:String)throws->[JSON] {
+        var out:[JSON]=[];var pg=1
+        for _ in 0..<60 {
+            let data=try doupload(["task":"5","folder_id":folderId,"pg":String(pg)]);let arr=data["text"] as? [JSON] ?? []
+            for raw in arr{guard raw["id"] != nil,!(raw["id"] is NSNull)else{continue};let name=iosDecodeEntities(raw.s("name_all").isEmpty ? raw.s("name"):raw.s("name_all"));let sizeText=raw.s("size").replacingOccurrences(of:",",with:"").trimmingCharacters(in:.whitespacesAndNewlines);out.append(["id":raw.s("id"),"name":name,"size":sizeText.isEmpty ? "0 B":sizeText,"sizeBytes":iosSizeToBytes(sizeText),"time":raw.s("time")])}
+            if !(data.s("info")=="1" && !arr.isEmpty){break};pg += 1
+        }
+        return out
+    }
+    func ensureFolder(_ name:String)throws->JSON {
+        try ensureLogin();let clean=name.replacingOccurrences(of:"[\\\\/:*?\"<>|\\r\\n\\t]",with:"",options:.regularExpression).replacingOccurrences(of:"\\s+",with:"_",options:.regularExpression).trimmingCharacters(in:.whitespaces)
+        if let e=try folderList("-1").first(where:{$0.s("name")==clean}){return e}
+        let data=try doupload(["task":"2","parent_id":"-1","folder_name":clean,"folder_description":"优幕云备份中心"])
+        if data.n("zt",-1) != 1{let msg=data.s("info").isEmpty ? data.s("inf"):data.s("info");throw AppleError("创建云备份文件夹失败：\(msg)")}
+        let t=data.s("text");if !t.isEmpty && t.range(of:"^\\d+$",options:.regularExpression) != nil{return ["id":t,"name":clean]}
+        if let again=try folderList("-1").first(where:{$0.s("name")==clean}){return again};throw AppleError("已创建云备份文件夹，但未获取到文件夹 ID")
+    }
+    func deleteFile(_ fileId:String)throws {let data=try doupload(["task":"6","file_id":fileId]);if data.n("zt",-1) != 1{let msg=data.s("info").isEmpty ? data.s("inf"):data.s("info");throw AppleError("删除云端旧备份失败：\(msg)")}}
+    func listFolder(_ folderId:String)throws->JSON {["id":folderId,"files":try fileList(folderId)]}
+    private func uploadFile(_ folderId:String,_ fileName:String,_ bytes:Data)throws->JSON {
+        try ensureLogin();guard !bytes.isEmpty else{throw AppleError("文件内容为空")}
+        let name=fileName.replacingOccurrences(of:"[\\\\/:*?\"<>|\\r\\n]",with:"_",options:.regularExpression)
+        var qs:[String]=[];if !uid.isEmpty{qs.append("uid="+iosURLEncode(uid))};if !vei.isEmpty{qs.append("vei="+iosURLEncode(vei))}
+        let url=qs.isEmpty ? Self.uploadURL:Self.uploadURL+"?"+qs.joined(separator:"&");let b="----YoumuBoundary"+UUID().uuidString
+        func field(_ k:String,_ v:String)->Data {Data(("--\(b)\r\nContent-Disposition: form-data; name=\"\(k)\"\r\n\r\n\(v)\r\n").utf8)}
+        var body=Data();body.append(field("task","1"));body.append(field("vie","2"));body.append(field("ve","2"));body.append(field("id","WU_FILE_0"));body.append(field("name",name));body.append(field("folder_id_bb_n",folderId))
+        body.append(Data(("--\(b)\r\nContent-Disposition: form-data; name=\"upload_file\"; filename=\"\(name)\"\r\nContent-Type: application/octet-stream\r\n\r\n").utf8));body.append(bytes);body.append(Data("\r\n--\(b)--\r\n".utf8))
+        let res=try requestText(url,"POST",["Origin":Self.origin,"X-Requested-With":"XMLHttpRequest","Referer":Self.origin+"/mydisk.php?item=files&action=index"],nil,true,true,nil,false,3,150,true,body,"multipart/form-data; boundary=\(b)")
+        let data=try parseJSON(res.text,"html5up.php");if data.n("zt",-1)==9{lastErrorCode="AUTH_EXPIRED";throw AppleError("登录状态已失效，请重新登录")}
+        if data.n("zt",-1) != 1{let msg=data.s("info").isEmpty ? (data.s("inf").isEmpty ? data.s("text"):data.s("inf")):data.s("info");throw AppleError("上传到蓝奏云失败：\(msg.isEmpty ? "未知原因":msg)")}
+        let arr=data["text"] as? [JSON];let raw=arr?.first;return ["id":raw?.s("id") ?? "","name":(raw?.s("name_all") ?? "").isEmpty ? name:(raw?.s("name_all") ?? name)]
+    }
+    func upload(_ folderId:String,_ fileName:String,_ bytes:Data)throws->JSON {try uploadFile(folderId,fileName,bytes)}
+    private func shareInfo(_ fileId:String)throws->String {
+        let data=try doupload(["task":"22","file_id":fileId]);guard let info=data["info"] as? JSON else{throw AppleError("获取分享信息失败：文件不存在或已取消分享")}
+        let fId=info.s("f_id");if fId.isEmpty || fId=="i"{throw AppleError("获取分享信息失败：文件不存在或已取消分享")}
+        var base=info.s("is_newd");if base.isEmpty{base=info.s("new_url")};base=base.trimmingCharacters(in:CharacterSet(charactersIn:"/"));if base.isEmpty{throw AppleError("获取分享信息失败：未返回分享域名")}
+        return base+"/"+fId
+    }
+    private func parseAjaxCall(_ src:String)->(String,[String:String])? {
+        if src.isEmpty{return nil};var vars:[String:String]=[:]
+        if let re=try? NSRegularExpression(pattern:"var\\s+([A-Za-z_$][\\w$]*)\\s*=\\s*(?:'([^']*)'|\"([^\"]*)\"|(-?\\d+(?:\\.\\d+)?))") {
+            let ns=src as NSString
+            for m in re.matches(in:src,range:NSRange(location:0,length:ns.length)) where m.numberOfRanges>4{let n=ns.substring(with:m.range(at:1));if vars[n] != nil{continue};var v="";for g in [2,3,4] where m.range(at:g).location != NSNotFound{v=ns.substring(with:m.range(at:g));break};vars[n]=v}
+        }
+        guard let url=iosRxFirst(src,"\\burl\\s*:\\s*['\"]([^'\"]*ajax[^'\"]*\\.php[^'\"]*)['\"]",1,[.caseInsensitive]) ?? iosRxFirst(src,"['\"]([^'\"]*\\/?ajax(?:files?|m)?\\.php\\?file=\\d+[^'\"]*)['\"]",1,[.caseInsensitive]) else{return nil}
+        guard let dataSrc=iosRxFirst(src,"\\bdata\\s*:\\s*\\{([\\s\\S]*?)\\}") else{return nil}
+        var data:[String:String]=[:]
+        if let re=try? NSRegularExpression(pattern:"(['\"]?)([A-Za-z_$][\\w$]*)\\1\\s*:\\s*(?:'([^']*)'|\"([^\"]*)\"|([A-Za-z_$][\\w$]*)|(-?\\d+(?:\\.\\d+)?))") {
+            let ns=dataSrc as NSString
+            for m in re.matches(in:dataSrc,range:NSRange(location:0,length:ns.length)) where m.numberOfRanges>6{let key=ns.substring(with:m.range(at:2));var v=""
+                for g in [3,4,6] where m.range(at:g).location != NSNotFound{v=ns.substring(with:m.range(at:g));break}
+                if v.isEmpty && m.range(at:5).location != NSNotFound{v=vars[ns.substring(with:m.range(at:5))] ?? ""};data[key]=v}
+        }
+        return data.isEmpty ? nil:(url,data)
+    }
+    private func postShare(_ ajaxUrl:String,_ data:[String:String],_ shareOrigin:String,_ referer:String)throws->JSON {
+        let res=try requestText(ajaxUrl,"POST",["Origin":shareOrigin,"X-Requested-With":"XMLHttpRequest","Referer":referer],data,true,false)
+        return try parseJSON(res.text,"分享下载接口")
+    }
+    func resolveDownload(_ fileId:String)throws->JSON {
+        try ensureLogin();let share=try shareInfo(fileId);guard let u=URL(string:share),let scheme=u.scheme,let host=u.host else{throw AppleError("分享链接格式不正确")}
+        let shareOrigin=scheme+"://"+host;let pageRes=try requestText(share,true,false);let page=iosStripComments(pageRes.text)
+        if page.range(of:"取消分享|文件不存在|来晚了|已被删除",options:.regularExpression) != nil && !page.contains("pwdload") && !page.contains("passwddiv"){throw AppleError("分享链接已失效或文件不存在")}
+        if page.contains("pwdload") || page.contains("passwddiv"){throw AppleError("该文件设置了提取码，无法自动下载")}
+        guard let iframeSrc=iosRxFirst(page,"<iframe[^>]*src=[\"']([^\"']+)[\"']",1,[.caseInsensitive]) else{throw AppleError("分享页中未找到下载页参数，蓝奏云接口可能已改版")}
+        let iframeUrl=iosResolveUrl(share,iframeSrc);let innerRes=try requestText(iframeUrl,true,false);let inner=iosStripComments(innerRes.text)
+        var linkInfo:JSON?
+        if let call=parseAjaxCall(inner){linkInfo=try postShare(iosResolveUrl(iframeUrl,call.0),call.1,shareOrigin,iframeUrl)}
+        else {
+            guard let fnUrlRaw=iosRxFirst(inner,"var\\s+domain[12]\\s*=\\s*'([^']*(?:ajaxfile|ajaxm)\\.php\\?file=\\d+[^']*)'"),let sign=iosRxFirst(inner,"var\\s+wp_sign\\s*=\\s*'([^']*)'"),let ajaxdata=iosRxFirst(inner,"var\\s+ajaxdata\\s*=\\s*'([^']*)'") else{throw AppleError("下载内页结构无法识别，蓝奏云接口可能已改版")}
+            let fnUrl=iosResolveUrl(shareOrigin,fnUrlRaw);linkInfo=try postShare(fnUrl,["action":"downprocess","websignkey":ajaxdata,"signs":ajaxdata,"sign":sign,"websign":"2","kd":"1","ves":"1"],shareOrigin,iframeUrl)
+        }
+        guard let info=linkInfo else{throw AppleError("获取下载地址失败")};if info.n("zt",1) != 1{let msg=info.s("inf").isEmpty ? (info.s("info").isEmpty ? "未知原因":info.s("info")):info.s("inf");throw AppleError("获取下载地址失败：\(msg)")}
+        let direct=try resolveDirectUrl(info.s("dom"),info.s("url"),share);return ["url":direct.0,"fakeUrl":direct.1]
+    }
+    private func resolveDirectUrl(_ dom:String,_ urlPart:String,_ referer:String)throws->(String,String) {
+        let base=dom.trimmingCharacters(in:CharacterSet(charactersIn:"/"));guard !base.isEmpty && !urlPart.isEmpty else{throw AppleError("蓝奏云未返回有效的下载地址")}
+        let fakeUrl=base+"/file/"+urlPart;var acw=cookies["acw_sc__v2"] ?? ""
+        for _ in 0..<4 {
+            let cookie="down_ip=1"+(acw.isEmpty ? "":"; acw_sc__v2="+acw)
+            let res=try requestText(fakeUrl,"GET",["Referer":referer.isEmpty ? Self.origin+"/":referer],nil,false,true,cookie,false,1,30,false)
+            if [301,302,303,307,308].contains(res.status){guard let loc=res.header("Location") else{throw AppleError("下载页重定向缺少 Location")};return (iosResolveUrl(fakeUrl,loc),fakeUrl)}
+            let body=iosStripComments(res.text);if let arg1=Self.extractArg1(body){acw=Self.acwScV2(arg1);continue}
+            guard let file=iosRxFirst(body,"['\"]file['\"]\\s*:\\s*['\"]([^'\"]+)['\"]"),let sign=iosRxFirst(body,"['\"]sign['\"]\\s*:\\s*['\"]([^'\"]+)['\"]") else{throw AppleError("无法解析下载验证页，蓝奏云接口可能已改版")}
+            Thread.sleep(forTimeInterval:2.0)
+            let vres=try requestText(base+"/file/ajax.php","POST",["Origin":base,"X-Requested-With":"XMLHttpRequest","Referer":fakeUrl],["file":file,"el":"2","sign":sign],true,false,cookie,false,1,30,false)
+            if let arg1=Self.extractArg1(vres.text){acw=Self.acwScV2(arg1);continue}
+            let vjson=try parseJSON(vres.text,"下载验证接口");let direct=vjson.s("url");if direct.isEmpty{let msg=vjson.s("inf").isEmpty ? vjson.s("msg"):vjson.s("inf");throw AppleError("下载验证未通过：\(msg.isEmpty ? "未知原因":msg)")};return (direct,fakeUrl)
+        }
+        throw AppleError("下载直链解析被人机校验拦截，请稍后重试")
+    }
+    func downloadBytes(_ fileId:String)throws->Data {
+        let r=try resolveDownload(fileId);let direct=r.s("url"),fake=r.s("fakeUrl")
+        let res=try execute(direct,"GET",["User-Agent":Self.UA,"Accept-Language":"zh-CN,zh;q=0.9","Referer":fake.isEmpty ? Self.origin+"/":fake],nil,nil,nil,true,150,64*1024*1024)
+        guard (200..<300).contains(res.status) else{throw AppleError("下载云端备份失败（HTTP \(res.status)）")};guard res.data.count<=64*1024*1024 else{throw AppleError("云端备份文件超过 64MB")};return res.data
+    }
+    private func requestText(_ url:String,_ sendSession:Bool,_ follow:Bool)throws->IOSLanzouResponse {try requestText(url,"GET",[:],nil,follow,sendSession,nil,true,4,30,true)}
+    private func requestText(_ url:String,_ method:String,_ headers:[String:String],_ form:[String:String]?,_ follow:Bool,_ sendSession:Bool,_ cookieOverride:String?,_ persist:Bool,_ retries:Int,_ timeout:TimeInterval,_ handleWaf:Bool,_ body:Data?,_ contentType:String?)throws->IOSLanzouResponse {
+        var lastError:Error?;for _ in 0..<retries{
+            var h=headers;if h["Referer"] == nil{h["Referer"]=Self.origin+"/mydisk.php"}
+            let cookie=cookieOverride ?? (sendSession ? cookieHeader():"");if !cookie.isEmpty{h["Cookie"]=cookie}
+            let res:IOSLanzouResponse
+            do{res=try execute(url,method,h,form,body,contentType,follow,timeout)}catch{lastError=error;continue}
+            if let arg1=Self.extractArg1(res.text),handleWaf{cookies["acw_sc__v2"]=Self.acwScV2(arg1);continue}
+            if isLoggedIn && persist && cookieOverride == nil{saveSession()};return res
+        }
+        lastErrorCode="WAF_BLOCKED";throw lastError ?? AppleError("被蓝奏云人机校验拦截，请稍后重试")
+    }
+}
+
+extension NativeCore {
+    // MARK: notice images
+    private var iosNoticeDir:URL {root.appendingPathComponent("notice-images",isDirectory:true)}
+    private func iosValidNoticeUrl(_ url:String)->Bool {url.count<=8192 && (url.hasPrefix("https://") || url.hasPrefix("http://"))}
+    func noticeImageRead(_ slot:Int,_ url:String)->String? {
+        guard (0..<16).contains(slot),iosValidNoticeUrl(url) else{return nil};let f=iosNoticeDir.appendingPathComponent("\(slot).json")
+        guard let d=try? Data(contentsOf:f),d.count<=9*1024*1024,let o=(try? decodeJSON(d)) as? JSON,o.s("url")==url else{return nil};let png=o.s("png");return png.isEmpty ? nil:png
+    }
+    func noticeImageWrite(_ slot:Int,_ url:String,_ png:String)throws->Bool {
+        guard (0..<16).contains(slot) else{throw AppleError("公告图片数量超出缓存限制")};guard iosValidNoticeUrl(url) else{throw AppleError("无效图片地址")};guard png.count<=11_184_812,let data=Data(base64Encoded:png) else{throw AppleError("无效图片缓存")}
+        let sig:[UInt8]=[0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a];guard data.count>=24,data.count<=8*1024*1024,Array(data.prefix(8))==sig else{throw AppleError("无效图片缓存")}
+        try FileManager.default.createDirectory(at:iosNoticeDir,withIntermediateDirectories:true);try jsonData(["url":url,"png":png]).write(to:iosNoticeDir.appendingPathComponent("\(slot).json"),options:.atomic);return true
+    }
+
+    // MARK: source probe
+    func probeModule(_ id:String)throws->JSON {
+        let m=try module(id),mf=m.o("manifest");var result:JSON=["id":id]
+        var u=mf.s("baseUrl");if !(u.hasPrefix("https://") || u.hasPrefix("http://")){
+            u="";for rawHost in mf.a("hosts"){guard let host=rawHost as? String else{continue};if host.contains(".") && !host.hasPrefix("*.") && !host.hasPrefix("127."){u="https://"+host+"/";break}}
+        }
+        if !u.isEmpty,let url=URL(string:u){
+            var req=URLRequest(url:url,timeoutInterval:10);req.setValue("bytes=0-262143",forHTTPHeaderField:"Range");req.setValue("identity",forHTTPHeaderField:"Accept-Encoding")
+            do{let t0=Date();let (d,r)=try BlockingHTTP.fetch(req,limit:1024*1024,allow:{_ in true});let elapsed=max(0.001,Date().timeIntervalSince(t0));let bytes=min(d.count,262144);result["latencyMs"]=Int(elapsed*1000);result["http"]=r.statusCode;result["bytes"]=bytes;result["bytesPerSecond"]=Int64(Double(bytes)/elapsed);result["reachable"]=(200..<300).contains(r.statusCode)}catch{result["networkError"]=error.localizedDescription}
+        }
+        do{let t0=Date();let catsRaw=try source(id,"categories",[false]);let catList=(catsRaw as? [JSON]) ?? []
+            let cid=catList.first(where:{$0["id"] != nil})?.s("id") ?? "";let page=try source(id,"catalogPage",[1,cid]);let items:[JSON]=(page as? [JSON]) ?? ((page as? JSON)?.a("items") as? [JSON]) ?? []
+            result["catalogMs"]=Int(Date().timeIntervalSince(t0)*1000);result["catalogOk"]=true;result["catalogCount"]=items.count
+        }catch{result["catalogOk"]=false;result["catalogError"]=error.localizedDescription}
+        return result
+    }
+
+    // MARK: LogVar remote client config/settings
+    private var logvarConfigFile:URL {root.appendingPathComponent("logvar-config.json")}
+    private var logvarMatchFile:URL {root.appendingPathComponent("logvar-matches.json")}
+    private func logvarRaw()->JSON {(try? Data(contentsOf:logvarConfigFile)).flatMap{(try? decodeJSON($0)) as? JSON} ?? [:]}
+    func logvarSettings()->JSON {let c=logvarRaw();return ["enabled":c.b("enabled"),"remote":c.s("remote"),"token":c.s("token"),"dual":c.b("dual",true),"sha256":c.s("sha256")]}
+    func logvarConfigure(_ p:JSON)throws->JSON {
+        var c=logvarSettings();for k in ["enabled","remote","token","dual","sha256"]{if let v=p[k]{c[k]=v}}
+        var remote=c.s("remote").trimmingCharacters(in:.whitespacesAndNewlines);while remote.hasSuffix("/"){remote.removeLast()}
+        if !remote.isEmpty{guard let u=URL(string:remote),["http","https"].contains(u.scheme?.lowercased() ?? ""),u.host != nil,u.user == nil,u.password == nil,u.query == nil,u.fragment == nil else{throw AppleError("服务地址必须为 HTTP(S) 地址，不含账号、查询参数或片段")}}
+        let token=c.s("token").trimmingCharacters(in:.whitespacesAndNewlines);guard token.count<=256 && !token.contains("/") && token != "." && token != ".." else{throw AppleError("TOKEN 无效")}
+        let sha=c.s("sha256").trimmingCharacters(in:.whitespacesAndNewlines).lowercased();guard sha.isEmpty || sha.range(of:"^[0-9a-f]{64}$",options:.regularExpression) != nil else{throw AppleError("SHA-256 必须为 64 位十六进制字符")}
+        c["remote"]=remote;c["token"]=token;c["sha256"]=sha;try jsonData(c).write(to:logvarConfigFile,options:.atomic);return c
+    }
+    func logvarStatus()->JSON {
+        let c=logvarSettings();let remote=c.s("remote");let valid=(try? httpURL(remote))?.host != nil && !remote.isEmpty
+        return ["installed":valid,"phase":valid ? "ready":"unsupported","component":"remote","componentIndex":0,"abi":"ios","nodeVersion":"","bundledNodeVersion":"","usesBundledNode":false,"logvarVersion":"remote","received":0,"total":0,"speed":0,"percent":NSNull(),"error":valid ? "":"请在弹幕设置中填写远程服务地址","serviceError":"","starting":false,"nodeAvailable":valid,"launchReady":valid]
+    }
+    func logvarStart(_ force:Bool)throws->Bool {let c=logvarSettings();guard c.b("enabled") else{throw AppleError("弹幕匹配已关闭")};guard !c.s("remote").isEmpty else{throw AppleError("iOS 端请在弹幕设置中填写远程服务地址（无需本地 Node）")};return true}
+    private func logvarEnc(_ s:String)->String {var c=URLComponents();c.queryItems=[URLQueryItem(name:"v",value:s)];let q=c.percentEncodedQuery ?? "";return q.hasPrefix("v=") ? String(q.dropFirst(2)).replacingOccurrences(of:"+",with:"%20"):""}
+    private func logvarApi(_ provider:String,_ path:String,_ timeout:TimeInterval=75)throws->Any {
+        guard ["logvar","dandan"].contains(provider) else{throw AppleError("未知弹幕来源")};let c=logvarSettings();guard c.b("enabled") else{throw AppleError("弹幕匹配已关闭")}
+        let url:String
+        if provider=="dandan"{guard c.b("dual",true) else{throw AppleError("弹弹Play 已关闭")};let p=path.hasPrefix("/api") ? String(path.dropFirst(4)):path;url="https://api.danmaku.weeblify.app/ddp/v1?path="+logvarEnc(p)}
+        else{if c.s("remote").isEmpty{throw AppleError("请在弹幕设置中填写远程服务地址")};let base=c.s("remote").trimmingCharacters(in:CharacterSet(charactersIn:"/"));let token=c.s("token")=="87654321" ? "":c.s("token");url=base+(token.isEmpty ? "":"/"+logvarEnc(token))+path}
+        var req=URLRequest(url:try httpURL(url),timeoutInterval:timeout);req.setValue("application/json",forHTTPHeaderField:"Accept")
+        let (d,r)=try BlockingHTTP.fetch(req,limit:24*1024*1024,allow:{_ in true});guard (200..<300).contains(r.statusCode) else{throw AppleError("弹幕接口 HTTP \(r.statusCode)")}
+        let raw=String(data:d,encoding:.utf8) ?? "";let parsed=try decodeJSON(Data(raw.replacingOccurrences(of:"^\u{FEFF}",with:"",options:.regularExpression).utf8))
+        if let obj=parsed as? JSON,obj["success"] != nil && !obj.b("success",true){throw AppleError(obj.s("errorMessage").isEmpty ? "弹幕接口返回失败":obj.s("errorMessage"))};return parsed
+    }
+    func logvarSearch(_ p:JSON)throws->[JSON] {
+        let q=p.s("keyword").trimmingCharacters(in:.whitespacesAndNewlines);guard !q.isEmpty && q.count<=250 else{throw AppleError("搜索词无效")};let provider=p.s("provider","logvar")
+        guard let data=try logvarApi(provider,"/api/v2/search/anime?keyword="+logvarEnc(q)) as? JSON else{throw AppleError("搜索结果格式无效")}
+        let list=data["animes"] as? [JSON] ?? [];var out:[JSON]=[]
+        for o in list.prefix(300){var id=o.s("bangumiId");if id.isEmpty{id=o.s("animeId")};if id.isEmpty || id=="null"{continue};var image="";for k in ["imageUrl","coverUrl","poster","cover","image"]{let v=o.s(k);if v.hasPrefix("https://") || v.hasPrefix("http://") || v.hasPrefix("//"){image=v;break}}
+            out.append(["id":id,"provider":provider,"title":o.s("animeTitle"),"source":o.s("source").isEmpty ? o.s("site"):o.s("source"),"type":o.s("typeDescription").isEmpty ? o.s("type"):o.s("typeDescription"),"episodeCount":o.n("episodeCount"),"imageUrl":image])}
+        return out
+    }
+    private func logvarImageUrl(_ o:JSON)->String {for k in ["imageUrl","coverUrl","poster","cover","image"]{let v=o.s(k);if v.hasPrefix("https://") || v.hasPrefix("http://") || v.hasPrefix("//"){return v}};return ""}
+    func logvarEpisodes(_ p:JSON)throws->[JSON] {
+        guard let data=try logvarApi(p.s("provider"),"/api/v2/bangumi/"+logvarEnc(p.s("id"))) as? JSON else{throw AppleError("剧集格式无效")}
+        let bangumi=data["bangumi"] as? JSON ?? data;var list=bangumi["episodes"] as? [JSON] ?? []
+        for i in list.indices{if logvarImageUrl(list[i]).isEmpty{let img=logvarImageUrl(bangumi);if !img.isEmpty{list[i]["imageUrl"]=img}}};return list
+    }
+    private func logvarMetadataObjects(_ o:JSON?,_ depth:Int=0)->[JSON] {guard let o=o,depth<=3 else{return []};var out=[o];for k in ["data","metadata","meta","statistics","stats","episode","video"]{if let child=o[k] as? JSON{out += logvarMetadataObjects(child,depth+1)}};return out}
+    private func logvarNumeric(_ o:JSON?,_ keys:[String])->Double? {guard let o=o else{return nil};for k in keys{let raw=o[k];if let n=raw as? NSNumber{let v=n.doubleValue;if v.isFinite && v>=0{return v}};if let s=raw as? String,let v=Double(s.trimmingCharacters(in:.whitespaces)),v.isFinite && v>=0{return v}};return nil}
+    private func logvarCommentCount(_ o:JSON?,_ commentResponse:Bool=false)->Double? {let objs=logvarMetadataObjects(o);if let v=objs.compactMap({logvarNumeric($0,["commentCount","danmakuCount","danmuCount","totalComments","totalDanmaku"])}).first{return v};if commentResponse{return objs.compactMap({logvarNumeric($0,["totalCount","count"])}).first};return nil}
+    private func logvarDuration(_ o:JSON?,_ commentResponse:Bool=false)->Double? {let objs=logvarMetadataObjects(o);for x in objs{for k in ["videoDuration","duration","durationSeconds","videoDurationSeconds"]{let raw=x[k];if let n=raw as? NSNumber{let v=n.doubleValue;if v.isFinite && v>0{return v}};if let s=raw as? String{let t=s.trimmingCharacters(in:.whitespaces);if let v=Double(t),v.isFinite && v>0{return v};let parts=t.split(separator:":").map{Double($0)};if (2...3).contains(parts.count) && parts.allSatisfy({$0 != nil && $0!.isFinite && $0!>=0}) && parts.dropFirst().allSatisfy({$0!<60}){var sec=0.0;for v in parts{sec=sec*60+(v ?? 0)};if sec>0{return sec}}}};if let ms=logvarNumeric(x,["videoDurationMs","durationMs","durationMillis"]),ms>0{return ms/1000}};return nil}
+    private func logvarActualComments(_ data:Any)->[JSON]? {if let a=data as? [JSON]{return a};if let o=data as? JSON{for x in logvarMetadataObjects(o){if let c=(x["comments"] as? [JSON]) ?? (x["danmaku"] as? [JSON]) ?? (x["danmus"] as? [JSON]) ?? (x["data"] as? [JSON]){return c}}};return nil}
+    func logvarEpisodeStats(_ p:JSON)throws->JSON {
+        let data=try logvarApi(p.s("provider"),"/api/v2/comment/"+logvarEnc(p.s("episodeId"))+(p.s("provider")=="dandan" ? "?withRelated=true&chConvert=0":"?format=json&duration=true"),15)
+        let obj=data as? JSON;let count=logvarCommentCount(obj,true) ?? logvarActualComments(data).map{Double($0.count)};let dur=logvarDuration(obj,true)
+        return ["commentCount":count ?? NSNull(),"videoDuration":dur ?? NSNull()]
+    }
+    func logvarComments(_ p:JSON)throws->[JSON] {
+        let provider=p.s("provider");let data=try logvarApi(provider,"/api/v2/comment/"+logvarEnc(p.s("episodeId"))+(provider=="dandan" ? "?withRelated=true&chConvert=0":"?format=json&duration=true"),75)
+        let list=logvarActualComments(data) ?? [];var out:[JSON]=[]
+        for o in list.prefix(100000){let raw=o["p"];let parts=(raw as? String)?.split(separator:",",omittingEmptySubsequences:false).map(String.init);let po=raw as? JSON
+            var t:Double?=nil;if let s=parts?.first{t=Double(s)};if t == nil{t=logvarNumeric(po,["time","t"]) ?? logvarNumeric(o,["time","t"])}
+            let text=o.s("m").isEmpty ? (o.s("text").isEmpty ? o.s("content"):o.s("text")):o.s("m");guard let tt=t,tt.isFinite,tt>=0,!text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{continue}
+            var mode=1;if let s=parts?.dropFirst().first,let m=Int(s){mode=m}else if let n=po?["mode"] as? NSNumber{mode=n.intValue}else if let n=o["mode"] as? NSNumber{mode=n.intValue}
+            var color="";if let c=parts?.dropFirst(2).first{color=c}else{color=po?.s("color") ?? o.s("color")};let cleaned=color.replacingOccurrences(of:"#",with:"").replacingOccurrences(of:"0x",with:"");var rgb=Int(cleaned,radix:16) ?? Int(color) ?? 0xffffff;if !(0...0xffffff).contains(rgb){rgb=0xffffff}
+            out.append(["t":tt,"text":text.trimmingCharacters(in:.whitespacesAndNewlines),"mode":mode,"color":rgb])}
+        return out
+    }
+    func logvarMatch(_ p:JSON)throws->Any {
+        let key=p.s("key");guard !key.isEmpty && key.count<=2048 else{throw AppleError("影视标识无效")}
+        var all:JSON={(try? Data(contentsOf:logvarMatchFile)).flatMap{(try? decodeJSON($0)) as? JSON} ?? [:]}
+        if let value=p["value"]{if value is NSNull{all.removeValue(forKey:key)}else if let v=value as? JSON{let len=(try? jsonData(v).count) ?? 0;guard len<=16000 else{throw AppleError("匹配记录过大")};all[key]=v}else{all.removeValue(forKey:key)};try jsonData(all).write(to:logvarMatchFile,options:.atomic)}
+        if let hit=all[key]{return hit};return NSNull()
+    }
+
+    // MARK: Cloud backup (Lanzou)
+    private var cloudFolderName:String {"优幕云备份"}
+    private var cloudFileName:String {"优幕云备份.zip"}
+    private var cloudLegacyName:String {"优幕云备份.json"}
+    private var cloudBackupEntry:String {"优幕云备份.json"}
+    private var cloudMetaURL:URL {root.appendingPathComponent("cloud-backup-meta.json")}
+    private var cloudSessionURL:URL {root.appendingPathComponent("lanzou-session.json")}
+    private func cloudMeta()->JSON {(try? Data(contentsOf:cloudMetaURL)).flatMap{(try? decodeJSON($0)) as? JSON} ?? [:]}
+    private func saveCloudMeta(_ o:JSON){try? jsonData(o).write(to:cloudMetaURL,options:.atomic)}
+    private func newLanzou()->IOSLanzouClient {IOSLanzouClient(cloudSessionURL)}
+    private func cloudZip(_ jsonBytes:Data)throws->Data {let a=try Archive(accessMode:.create);try a.addEntry(with:cloudBackupEntry,type:.file,uncompressedSize:Int64(jsonBytes.count),compressionMethod:.deflate,provider:{p,s in jsonBytes.subdata(in:Int(p)..<Int(p)+s)});guard let d=a.data else{throw AppleError("备份压缩失败")};return d}
+    private func cloudUnpack(_ bytes:Data)throws->Data {
+        guard bytes.count>=2,bytes[0]==0x50,bytes[1]==0x4b else{return bytes}
+        guard bytes.count<=64*1024*1024 else{throw AppleError("云端备份超过 64MB")};let a=try Archive(data:bytes,accessMode:.read);var named:Data?,first:Data?
+        for e in a{guard e.type == .file,e.path.lowercased().hasSuffix(".json") else{continue};var d=Data();var total=d.count;_ = try a.extract(e,consumer:{c in total += c.count;guard total<=64*1024*1024 else{throw AppleError("云端备份解压后超过 64MB")};d.append(c)});if e.path==cloudBackupEntry{named=d}else if first == nil{first=d}}
+        guard let out=named ?? first else{throw AppleError("压缩包中没有找到备份数据")};return out
+    }
+    private func cloudStatus()->JSON {
+        let c=newLanzou(),m=cloudMeta();return ["loggedIn":c.isLoggedIn,"username":c.username,"uid":c.uid,"folderName":cloudFolderName,"fileName":cloudFileName,"lastBackupAt":m.n("lastBackupAt"),"lastSize":m.n("size"),"lastParts":m["parts"] as? JSON ?? [:],"autoBackup":m.b("autoBackup")]
+    }
+    func cloudBackupStatus()->JSON {cloudStatus()}
+    func cloudBackupLogin(_ username:String,_ password:String)throws->JSON {
+        let c=newLanzou();_ = try c.login(username,password);let folder=try c.ensureFolder(cloudFolderName);var m=cloudMeta();m["folderId"]=folder.s("id");m["username"]=c.username;saveCloudMeta(m)
+        var s=cloudStatus();s["folderId"]=folder.s("id");return s
+    }
+    func cloudBackupLogout()->JSON {let c=newLanzou();c.logout();var m=cloudMeta();m["autoBackup"]=false;saveCloudMeta(m);return cloudStatus()}
+    func cloudBackupList()throws->JSON {
+        let c=newLanzou();guard c.isLoggedIn else{throw AppleError("请先登录蓝奏云账号")};let folder=try c.ensureFolder(cloudFolderName);let files=(try c.listFolder(folder.s("id")))["files"] as? [JSON] ?? []
+        let sorted=files.sorted{ a,b in let am=(a.s("name")==cloudFileName || a.s("name")==cloudLegacyName),bm=(b.s("name")==cloudFileName || b.s("name")==cloudLegacyName);if am != bm{return am};return a.s("time")>b.s("time")}
+        let m=cloudMeta();return ["folder":["id":folder.s("id"),"name":folder.s("name")],"files":sorted,"lastBackupAt":m.n("lastBackupAt"),"lastParts":m["parts"] as? JSON ?? [:]]
+    }
+    func cloudBackupSetAuto(_ enabled:Bool)->JSON {var m=cloudMeta();m["autoBackup"]=enabled;saveCloudMeta(m);return ["autoBackup":enabled]}
+    private func cloudLiveAll()->JSON {["format":"youmu-live-sources","schema":1,"sources":list("live-sources")]}
+    private func cloudModulesZip()throws->Data? {
+        let ids=modules().map{$0.o("manifest").s("id")}.filter{!$0.isEmpty};guard !ids.isEmpty else{return nil};let a=try Archive(accessMode:.create)
+        for id in ids.prefix(500){let m=try module(id);for(name,content) in [("manifest.json",jsonString(m.o("manifest"))),("main.js",m.s("main"))]{let d=Data(content.utf8);try a.addEntry(with:id+"/"+name,type:.file,uncompressedSize:Int64(d.count),compressionMethod:.deflate,provider:{p,s in d.subdata(in:Int(p)..<Int(p)+s)})}}
+        guard let out=a.data,out.count<=32*1024*1024 else{throw AppleError("视频源数据超过备份大小限制")};return out
+    }
+    private func cloudCapture(_ selected:JSON,_ base:JSON?)throws->(JSON,JSON,JSON) {
+        let src=selected.b("sources"),liveOn=selected.b("liveSources"),hist=selected.b("history"),fav=selected.b("favorites");guard src || liveOn || hist || fav else{throw AppleError("请至少选择一项要备份的内容")}
+        let baseParts=base?["parts"] as? JSON;let keepSources=src || (base != nil && (baseParts?.b("sources") == true || base?["modulesBase64"] != nil || base?["tvbox"] != nil))
+        let keepLive=liveOn || (base != nil && (baseParts?.b("liveSources") == true || base?["liveSources"] is JSON))
+        var parts:JSON=[:];if src || keepSources{parts["sources"]=true};if liveOn || keepLive{parts["liveSources"]=true};if hist{parts["history"]=true};if fav{parts["favorites"]=true}
+        var payload:JSON=["format":"youmu-cloud-backup","schema":1,"exportedAt":stamp(),"appVersion":"1.0.9","parts":parts];var summary:JSON=[:]
+        if src {
+            if let zip=try cloudModulesZip(){guard zip.count<=32*1024*1024 else{throw AppleError("视频源数据超过备份大小限制")};payload["modulesBase64"]=zip.base64EncodedString();payload["modulesCount"]=min(modules().count,500);summary["modules"]=min(modules().count,500)}else{summary["modules"]=0}
+            let s=obj("settings");if let tv=s["tvboxV1"] as? JSON{payload["tvbox"]=tv;summary["tvbox"]=(tv["customLinks"] as? [Any])?.count ?? 0}else{summary["tvbox"]=0}
+        }else if keepSources,let base=base {
+            let mb=base.s("modulesBase64");if !mb.isEmpty && mb.count<=48*1024*1024{payload["modulesBase64"]=mb;payload["modulesCount"]=base.n("modulesCount")};summary["modules"]=base.n("modulesCount");if let tv=base["tvbox"] as? JSON{payload["tvbox"]=tv;summary["tvbox"]=(tv["customLinks"] as? [Any])?.count ?? 0}else{summary["tvbox"]=0}
+        }
+        if liveOn{let lv=cloudLiveAll();payload["liveSources"]=lv;summary["liveSources"]=(lv["sources"] as? [Any])?.count ?? 0}
+        else if keepLive,let base=base,let lv=base["liveSources"] as? JSON{payload["liveSources"]=lv;summary["liveSources"]=(lv["sources"] as? [Any])?.count ?? 0}
+        let baseViewing=base?["viewing"] as? JSON
+        if hist || fav {
+            let data=viewing();var v:JSON=[:]
+            if hist{v["history"]=data["history"] ?? [JSON]();v["progress"]=data["progress"] ?? JSON();summary["history"]=(data["history"] as? [Any])?.count ?? 0;summary["progress"]=(data["progress"] as? JSON)?.count ?? 0}
+            else if let bv=baseViewing,bv["history"] != nil && bv["progress"] != nil{v["history"]=bv["history"] as? [Any] ?? [Any]();v["progress"]=bv["progress"] as? JSON ?? JSON()}
+            if fav{v["favorites"]=data["favorites"] ?? [JSON]();summary["favorites"]=(data["favorites"] as? [Any])?.count ?? 0}
+            else if let bv=baseViewing,bv["favorites"] != nil{v["favorites"]=bv["favorites"] as? [Any] ?? [Any]()}
+            if !v.isEmpty{payload["viewing"]=v}
+        }else if let bv=baseViewing{payload["viewing"]=bv;if baseParts?.b("history") == true{parts["history"]=true};if baseParts?.b("favorites") == true{parts["favorites"]=true}}
+        return (payload,parts,summary)
+    }
+    private func cloudUploadPayload(_ payload:JSON,_ parts:JSON,_ summary:JSON,_ now:Int64,_ overwrite:Bool=true)throws->JSON {
+        let jsonBytes=try jsonData(payload);let bytes=try cloudZip(jsonBytes);guard bytes.count<=64*1024*1024 else{throw AppleError("备份内容超过 64MB，请减少视频源后再试")}
+        let c=newLanzou();let folder=try c.ensureFolder(cloudFolderName);let folderId=folder.s("id");let files=(try c.listFolder(folderId))["files"] as? [JSON] ?? []
+        var names=Set<String>(),oldIds:[String]=[]
+        for f in files{let n=f.s("name");if !n.isEmpty{names.insert(n)};if overwrite && (n==cloudFileName || n==cloudLegacyName),!f.s("id").isEmpty{oldIds.append(f.s("id"))}}
+        let targetName:String
+        if overwrite{targetName=cloudFileName;for id in oldIds{try c.deleteFile(id)}}
+        else{let df=DateFormatter();df.locale=Locale(identifier:"en_US_POSIX");df.dateFormat="yyyyMMdd-HHmmss";let stampStr=df.string(from:Date(timeIntervalSince1970:Double(now)/1000));var cand="优幕云备份-\(stampStr).zip";var seq=2;while names.contains(cand){cand="优幕云备份-\(stampStr)-\(seq).zip";seq+=1};targetName=cand}
+        let uploaded:JSON;do{uploaded=try c.upload(folderId,targetName,bytes)}catch{throw AppleError("上传备份失败：\(error.localizedDescription)")}
+        var m=cloudMeta();m["lastBackupAt"]=now;m["parts"]=parts;m["size"]=bytes.count;m["remoteId"]=uploaded.s("id");m["name"]=targetName;m["folderId"]=folderId;m["username"]=c.username;saveCloudMeta(m)
+        return ["file":["id":uploaded.s("id"),"name":targetName,"sizeBytes":bytes.count,"time":""],"lastBackupAt":now,"parts":parts,"summary":summary,"folderId":folderId]
+    }
+    private func cloudLatestPayload(_ c:IOSLanzouClient,_ folderId:String)throws->JSON? {
+        let files=(try c.listFolder(folderId))["files"] as? [JSON] ?? [];var target:JSON?=nil
+        for f in files{if f.s("name")==cloudFileName{target=f;break};if target == nil && f.s("name").lowercased().hasSuffix(".zip"){target=f}}
+        if target == nil{for f in files where f.s("name").lowercased().hasSuffix(".json"){target=f;break}}
+        guard let t=target else{return nil}
+        guard let rawData=try? c.downloadBytes(t.s("id")),let raw=try? cloudUnpack(rawData),let p=(try? decodeJSON(raw)) as? JSON,p.s("format")=="youmu-cloud-backup",p.n("schema")==1 else{return nil}
+        return p
+    }
+    func cloudBackupBackup(_ selected:JSON,_ overwrite:Bool=true)throws->JSON {
+        let c=newLanzou();guard c.isLoggedIn else{throw AppleError("请先登录蓝奏云账号")};let now=stamp();let cap=try cloudCapture(selected,nil);return try cloudUploadPayload(cap.0,cap.1,cap.2,now,overwrite)
+    }
+    func cloudBackupRestore(_ fileId:String)throws->JSON {
+        let c=newLanzou();guard c.isLoggedIn else{throw AppleError("请先登录蓝奏云账号")};let folder=try c.ensureFolder(cloudFolderName);let files=(try c.listFolder(folder.s("id")))["files"] as? [JSON] ?? []
+        var target:JSON?=nil;if !fileId.isEmpty{target=files.first{$0.s("id")==fileId}}else{target=files.first{$0.s("name")==cloudFileName} ?? files.first{$0.s("name").lowercased().hasSuffix(".zip")} ?? files.first{$0.s("name").lowercased().hasSuffix(".json")}}
+        guard let t=target else{throw AppleError("云端文件夹里还没有可恢复的备份")}
+        let downloaded=try c.downloadBytes(t.s("id"));guard downloaded.count<=64*1024*1024 else{throw AppleError("云端备份超过 64MB")}
+        let raw=try cloudUnpack(downloaded);guard raw.count<=64*1024*1024 else{throw AppleError("云端备份解压后超过 64MB")}
+        let stripped=String(data:raw,encoding:.utf8) ?? "";guard let payload=(try decodeJSON(Data(stripped.replacingOccurrences(of:"^\u{FEFF}",with:"",options:.regularExpression).utf8))) as? JSON,payload.s("format")=="youmu-cloud-backup",payload.n("schema")==1 else{throw AppleError("不是受支持的优幕云备份文件")}
+        var result:JSON=["restoredAt":stamp()]
+        let mb=payload.s("modulesBase64");if !mb.isEmpty{guard let b=Data(base64Encoded:mb),b.count<=32*1024*1024 else{throw AppleError("视频源备份超过 32MB")};let r=try importBundle(b);result["modules"]=(r["installed"] as? [JSON])?.count ?? 0;result["modulesFailed"]=(r["failed"] as? [JSON])?.count ?? 0}
+        if let tv=payload["tvbox"] as? JSON{var s=obj("settings");s["tvboxV1"]=tv;try save("settings",s);result["tvbox"]=(tv["customLinks"] as? [Any])?.count ?? 0}
+        if let lv=payload["liveSources"] as? JSON{guard lv.s("format")=="youmu-live-sources",lv.n("schema")==1 else{throw AppleError("直播源备份格式无效")};let srcs=lv["sources"] as? [JSON] ?? [];if srcs.isEmpty{try save("live-sources",[JSON]());result["liveSources"]=0}else{let arr=try liveImport(try jsonData(lv));result["liveSources"]=arr.count}}
+        if let v=payload["viewing"] as? JSON{
+            if v["history"] != nil && !(v["history"] is [Any]){throw AppleError("历史播放备份格式无效")};if v["favorites"] != nil && !(v["favorites"] is [Any]){throw AppleError("收藏备份格式无效")};if v["progress"] != nil && !(v["progress"] is JSON){throw AppleError("播放进度备份格式无效")}
+            let cur=viewing();var merged:JSON=["format":"youmu-viewing-backup","schema":1,"exportedAt":stamp()];merged["history"]=(v["history"] as? [Any]) ?? (cur["history"] as? [Any]) ?? [Any]();merged["favorites"]=(v["favorites"] as? [Any]) ?? (cur["favorites"] as? [Any]) ?? [Any]();merged["progress"]=(v["progress"] as? JSON) ?? (cur["progress"] as? JSON) ?? JSON()
+            let r=try importViewing(["text":jsonString(merged),"replace":true]);for k in ["history","favorites","progress"]{if let n=r[k] as? Int{result[k]=n}}
+        }
+        result["fileName"]=t.s("name");result["fileId"]=t.s("id");return result
+    }
+    func cloudBackupAutoBackup()->JSON {
+        let m=cloudMeta();if !m.b("autoBackup"){return ["status":"disabled"]}
+        let c=newLanzou();if !c.isLoggedIn{return ["status":"offline","message":"蓝奏云已掉线，请重新登录"]}
+        do{let folder=try c.ensureFolder(cloudFolderName);let base=try cloudLatestPayload(c,folder.s("id"));let cap=try cloudCapture(["history":true,"favorites":true],base);_ = try cloudUploadPayload(cap.0,cap.1,cap.2,stamp(),true);return ["status":"ok"]}
+        catch{let msg=error.localizedDescription;if msg.contains("登录状态已失效") || msg.contains("尚未登录") || msg.contains("重新登录") || msg.contains("已掉线"){c.clearSession();return ["status":"offline","message":"蓝奏云已掉线，请重新登录"]};throw AppleError("自动备份失败：\(msg)")}
+    }
 }

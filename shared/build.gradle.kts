@@ -90,3 +90,12 @@ tasks.register<JavaExec>("liveSourceDataIntegration") {
     classpath = sourceSets["test"].runtimeClasspath
     mainClass.set("com.umovie.core.LiveSourceDataIntegrationKt")
 }
+
+tasks.register<JavaExec>("themeSwitchIntegration") {
+    group = "verification"
+    description = "Theme package install/list/CSS and remote themeSwitch on/off backup-restore integration test"
+    dependsOn("testClasses")
+    workingDir = rootProject.projectDir
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("com.umovie.core.ThemeSwitchIntegrationKt")
+}

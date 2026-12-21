@@ -62,15 +62,16 @@ Pages.discover=function(root,params){
   '<div class="dmain-pager"><div class="dmain-track">'+
    '<section class="dmain-pane dmain-category" role="tabpanel">'+
     '<div class="discover-subtabs" role="tablist" aria-label="分类频道">'+
-     '<button class="discover-subtab" role="tab" data-t="movie">电影</button>'+
-     '<button class="discover-subtab" role="tab" data-t="tv">电视剧</button>'+
-     '<button class="discover-subtab" role="tab" data-t="anime">动漫</button>'+
+     '<span class="dst-thumb" aria-hidden="true"></span>'+
+     '<button class="discover-subtab" role="tab" data-t="movie"><span class="dst-ico">'+icon("film")+'</span><span class="dst-label">电影</span></button>'+
+     '<button class="discover-subtab" role="tab" data-t="tv"><span class="dst-ico">'+icon("monitor")+'</span><span class="dst-label">电视剧</span></button>'+
+     '<button class="discover-subtab" role="tab" data-t="anime"><span class="dst-ico">'+icon("spark")+'</span><span class="dst-label">动漫</span></button>'+
     '</div>'+
     '<div class="discover-pager"><div class="discover-track"></div></div>'+
    '</section>'+
    '<section class="dmain-pane dmain-live live-page" role="tabpanel"></section>'+
   '</div></div>';
- var names=["movie","tv","anime"],subEls=Array.from(root.querySelectorAll(".discover-subtab")),mainTabs=Array.from(root.querySelectorAll(".discover-main-tab")),actionBtn=root.querySelector("#discoverAction"),innerViewport=root.querySelector(".discover-pager"),innerTrack=root.querySelector(".discover-track"),outerViewport=root.querySelector(".dmain-pager"),outerTrack=root.querySelector(".dmain-track"),categoryPaneEl=root.querySelector(".dmain-category"),livePane=root.querySelector(".dmain-live");
+ var names=["movie","tv","anime"],subTabsEl=root.querySelector(".discover-subtabs"),subEls=Array.from(root.querySelectorAll(".discover-subtab")),mainTabs=Array.from(root.querySelectorAll(".discover-main-tab")),actionBtn=root.querySelector("#discoverAction"),innerViewport=root.querySelector(".discover-pager"),innerTrack=root.querySelector(".discover-track"),outerViewport=root.querySelector(".dmain-pager"),outerTrack=root.querySelector(".dmain-track"),categoryPaneEl=root.querySelector(".dmain-category"),livePane=root.querySelector(".dmain-live");
  var panes=[],built=[false,false,false],active=-1,mainActive=0,liveBuilt=false,idrag=null,odrag=null,isuppress=0,osuppress=0;
  var innerBuildTimer=0,outerBuildTimer=0;
  var initType=params.categoryType||params.discoverTab||"";
@@ -93,14 +94,21 @@ Pages.discover=function(root,params){
  function updateAction(){if(mainActive===1)actionBtn.innerHTML=icon("plus")+'<span>添加直播源</span>';else actionBtn.innerHTML=icon("tune")+'<span>筛选</span>';}
  function applyInner(){
   innerTrack.style.transform="translateX("+(-active*100)+"%)";
+  subTabsEl.style.setProperty("--tab-index",String(Math.max(0,active)));
   subEls.forEach(function(b,k){var on=k===active;b.classList.toggle("active",on);b.setAttribute("aria-selected",String(on));b.tabIndex=on?0:-1;});
   panes.forEach(function(p,k){var on=k===active;p.setAttribute("aria-hidden",String(!on));p.inert=!on;});
  }
+ var lastPaneTop={},subTabsHidden=false;
+ function setSubTabsHidden(hide){if(!!hide===subTabsHidden)return;subTabsHidden=!!hide;categoryPaneEl.classList.toggle("subtabs-hidden",subTabsHidden);}
+ function handlePaneScroll(e){var pane=e.target;if(!pane||!pane.classList||!pane.classList.contains("discover-pane")||pane.getAttribute("aria-hidden")==="true")return;var top=pane.scrollTop||0,prev=lastPaneTop[pane.dataset.tab]||0,delta=top-prev;lastPaneTop[pane.dataset.tab]=top;if(top<=14)setSubTabsHidden(false);else if(delta>7&&top>38)setSubTabsHidden(true);else if(delta<-7)setSubTabsHidden(false);if(root.__syncTop)root.__syncTop();}
+ root.addEventListener("scroll",handlePaneScroll,{capture:true,passive:true});
  function selectInner(i,animate){
   i=Math.max(0,Math.min(names.length-1,i));var need=!built[i],target=panes[i];active=i;
+  setSubTabsHidden(false);if(target)lastPaneTop[names[i]]=target.scrollTop||0;
   if(need&&target){target.innerHTML='<div class="category-inline"></div><div class="category-results">'+skeletonGrid(4)+'</div>';}
   if(animate)innerTrack.classList.remove("no-slide");else innerTrack.classList.add("no-slide");
   applyInner();
+  if(root.__syncTop)root.__syncTop();
   if(!animate)requestAnimationFrame(function(){if(root.isConnected)innerTrack.classList.remove("no-slide");});
   if(mainActive===0)Settings.set("discoverTab",names[active]);
   clearTimeout(innerBuildTimer);
@@ -113,6 +121,7 @@ Pages.discover=function(root,params){
   categoryPaneEl.setAttribute("aria-hidden",String(mainActive!==0));categoryPaneEl.inert=mainActive!==0;
   livePane.setAttribute("aria-hidden",String(mainActive!==1));livePane.inert=mainActive!==1;
   root.classList.toggle("discover-on-live",mainActive===1);
+  if(mainActive===0)setSubTabsHidden(false);
   updateAction();
  }
  function selectMain(i,animate){
@@ -231,11 +240,11 @@ window.prewarmDiscover=function(){
 // Keep all existing library operations; one Android entry contains the two original pages.
 Pages.library=function(root){
  var names=["history","favorites"],selected=Settings.get("mobileLibraryTab","history"),index=selected==="favorites"?1:0,children=[],drag=null,suppress=0;
- root.classList.add("library-pager-page");root.innerHTML='<div class="tabs library-merged-tabs" role="tablist"><button class="tab" role="tab" data-t="history">历史</button><button class="tab" role="tab" data-t="favorites">收藏</button></div><div class="library-pager"><div class="library-track"></div></div>';
- var tabs=root.querySelectorAll(".library-merged-tabs .tab"),viewport=root.querySelector(".library-pager"),track=root.querySelector(".library-track");
- function ensure(i){if(children[i])return children[i];var child=el('<div class="page library-merged-content" role="tabpanel"></div>');child.__alive=true;track.insertBefore(child,track.children[i]||null);children[i]=child;Pages[names[i]](child);return child;}
+ root.classList.add("library-pager-page");root.innerHTML='<div class="library-merged-head"></div><div class="tabs library-merged-tabs" role="tablist"><span class="lmt-thumb" aria-hidden="true"></span><button class="tab" role="tab" data-t="history"><span class="lmt-ico">'+icon("history")+'</span><span class="lmt-label">历史</span></button><button class="tab" role="tab" data-t="favorites"><span class="lmt-ico">'+icon("heart")+'</span><span class="lmt-label">收藏</span></button></div><div class="library-pager"><div class="library-track"></div></div>';
+ var tabs=root.querySelectorAll(".library-merged-tabs .tab"),head=root.querySelector(".library-merged-head"),tabbarEl=root.querySelector(".library-merged-tabs"),viewport=root.querySelector(".library-pager"),track=root.querySelector(".library-track");
+ function ensure(i){if(children[i])return children[i];var child=el('<div class="page library-merged-content" role="tabpanel"></div>');child.__alive=true;track.insertBefore(child,track.children[i]||null);children[i]=child;Pages[names[i]](child);var top=child.querySelector(".library-sticky-head .topbar")||child.querySelector(".topbar");if(top){top.classList.add("library-merged-topbar");top.querySelectorAll("#back").forEach(function(b){b.removeAttribute("id");b.classList.add("merged-page-back");});head.appendChild(top);}return child;}
  ensure(0);ensure(1);
- function select(i,animate){index=Math.max(0,Math.min(1,i));track.classList.toggle("no-slide",!animate);track.style.transform="translateX("+(-100*index)+"%)";children.forEach(function(c,j){c.inert=j!==index;c.setAttribute("aria-hidden",String(j!==index));});tabs.forEach(function(b,j){b.classList.toggle("active",j===index);b.setAttribute("aria-selected",String(j===index));});Settings.set("mobileLibraryTab",names[index]);if(root.__syncTop)root.__syncTop();}
+ function select(i,animate){index=Math.max(0,Math.min(1,i));track.classList.toggle("no-slide",!animate);track.style.transform="translateX("+(-100*index)+"%)";children.forEach(function(c,j){c.inert=j!==index;c.setAttribute("aria-hidden",String(j!==index));});tabs.forEach(function(b,j){b.classList.toggle("active",j===index);b.setAttribute("aria-selected",String(j===index));});tabbarEl.style.setProperty("--lmt-idx",String(index));head.querySelectorAll(".library-merged-topbar").forEach(function(t,j){t.classList.toggle("is-active",j===index);});Settings.set("mobileLibraryTab",names[index]);if(root.__syncTop)root.__syncTop();}
  tabs.forEach(function(b,i){b.onclick=function(){select(i,true);};});select(index,false);
  viewport.addEventListener("pointerdown",function(e){if(e.pointerType!=="touch"||!e.isPrimary||e.target.closest("button,input,textarea,.library-date-tabs,.move-btns"))return;drag={id:e.pointerId,x:e.clientX,y:e.clientY,dx:0,axis:"",t:performance.now()};});
  viewport.addEventListener("pointermove",function(e){if(!drag||drag.id!==e.pointerId)return;var dx=e.clientX-drag.x,dy=e.clientY-drag.y;if(!drag.axis&&Math.max(Math.abs(dx),Math.abs(dy))>12){drag.axis=Math.abs(dx)>Math.abs(dy)*1.3?"x":"y";if(drag.axis==="x"){track.classList.add("no-slide");try{viewport.setPointerCapture(e.pointerId);}catch(_){}}}if(drag.axis!=="x")return;drag.dx=dx;if((index===0&&dx>0)||(index===1&&dx<0))dx*=.22;track.style.transform="translateX(calc("+(-100*index)+"% + "+dx+"px))";if(e.cancelable)e.preventDefault();});

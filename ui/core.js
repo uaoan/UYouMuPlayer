@@ -26,7 +26,12 @@ var Bridge = {
       var timer = setTimeout(function () { delete Bridge.cbs[id]; reject(new Error("请求超时，请重试")); }, /^(app\.info|settings\.all)$/.test(method) ? 12000 : /^(device\.chooseDownloadFolder|kernels\.install)$/.test(method) ? 600000 : /^logvar\./.test(method) ? 150000 : 90000);
       Bridge.cbs[id] = function (res) {
         clearTimeout(timer);
-        if (res && res.ok) resolve(res.data);
+        if (res && res.ok) {
+          if (/^(modules\.(installIndex|reinstallIndex|installFiles|installUrl|uninstall|enable|reorder|replaceFiles|update)|device\.importModule)/.test(method)) {
+            try { if (window.invalidateSourceHome) window.invalidateSourceHome(); } catch (_) {}
+          }
+          resolve(res.data);
+        }
         else {
           var err = new Error((res && res.error) || "调用失败");
           if (res && res.loginRequired) {
@@ -79,6 +84,8 @@ var Settings = {
 };
 function preferredPlayerEngine(){return isDesktop()?"web":Settings.get("playerEngine","exo");}
 function preferredDecoderMode(){return Settings.get("decoderMode","software");}
+function preferredRenderView(){return Settings.get("renderView","texture")==="surface"?"surface":"texture";}
+function preferredIjkCache(){return Settings.get("ijkCache",false)===true;}
 function softwareFrameRate(){var n=Number(Settings.get("softwareFrameRate",0));return [20,30,60,90,120,180,240].includes(n)?n:0;}
 var APPEARANCES=[
  {id:"studio",name:"映室 · Studio",desc:"暖色电影刊物 · 精致线性分区"},
@@ -97,9 +104,53 @@ var APPEARANCES=[
  {id:"canvas",name:"漫绘 · Canvas",desc:"明快双拼 · 手账卡片与阶梯导航"},
  {id:"zenith",name:"星幕 · Zenith",desc:"沉浸深空 · 横幅视图与轨道导航"}
 ];
+/* Downloaded theme packages installed by the host (themes.list / themes.css). */
+var InstalledThemes={
+  items:[],loading:null,
+  find:function(id){for(var i=0;i<this.items.length;i++)if(this.items[i].id===id)return this.items[i];return null;},
+  refresh:function(){
+    var self=this;
+    if(typeof call!=="function")return Promise.resolve(this.items);
+    if(self.loading)return self.loading;
+    self.loading=call("themes.list").catch(function(){return [];}).then(function(list){
+      var arr=Array.isArray(list)?list.filter(function(t){return t&&typeof t.id==="string"&&/^[A-Za-z0-9_-]{1,48}$/.test(t.id);}):[];
+      return Promise.all(arr.map(function(t){
+        return call("themes.css",{id:t.id}).then(function(css){if(typeof css==="string"&&css.trim())applyThemeCss(t.id,css);return t;}).catch(function(){return null;});
+      }));
+    }).then(function(list){
+      var next=(list||[]).filter(Boolean),keep={};
+      next.forEach(function(t){keep[t.id]=true;});
+      self.items.forEach(function(old){if(!keep[old.id]){var el=document.getElementById("theme-css-"+old.id);if(el)el.remove();}});
+      self.items=next;self.loading=null;return self.items;
+    },function(){self.loading=null;return self.items;});
+    return self.loading;
+  }
+};
+function applyThemeCss(id,css){
+  if(!/^[A-Za-z0-9_-]{1,48}$/.test(String(id)))return;
+  var el=document.getElementById("theme-css-"+id);
+  if(!el){el=document.createElement("style");el.id="theme-css-"+id;el.setAttribute("data-theme",id);document.head.appendChild(el);}
+  el.textContent=String(css||"");
+}
+function allAppearances(){
+  var out=APPEARANCES.map(function(a){return {id:a.id,name:a.name,desc:a.desc,builtin:true};});
+  InstalledThemes.items.forEach(function(t){
+    var idx=-1;for(var i=0;i<out.length;i++)if(out[i].id===t.id){idx=i;break;}
+    var entry={id:t.id,name:String(t.name||t.id),desc:String(t.desc||"已下载主题"),downloaded:true,builtin:idx>=0};
+    if(idx>=0)out[idx]=entry;else out.push(entry);
+  });
+  return out;
+}
+function appearanceById(id){var list=allAppearances();for(var i=0;i<list.length;i++)if(list[i].id===id)return list[i];return null;}
 function gridLayoutConfig(page){var raw=Settings.get("gridLayout:"+page,{})||{},out={};[["columns",0,16],["width",0,420],["height",0,600],["font",0,28],["lines",0,5]].forEach(function(x){var n=Math.round(Number(raw[x[0]])||0);out[x[0]]=Math.min(x[2],Math.max(x[1],n));});out.mode=raw.mode==="list"?"list":"grid";out.align=["left","center","right"].includes(raw.align)?raw.align:"auto";return out;}
 function applyGridLayout(root,page,config){if(!root||!["home","category","search"].includes(page))return;var c=config||gridLayoutConfig(page);root.dataset.gridCustom=(c.mode==="list"||[c.columns,c.width,c.height,c.font,c.lines].some(Boolean))?"yes":"no";root.dataset.gridGeometry=(c.mode!=="list"&&(c.columns||c.width||c.height))?"yes":"no";Object.keys(c).forEach(function(k){root.dataset["grid"+k[0].toUpperCase()+k.slice(1)]=String(c[k]);root.style.setProperty("--grid-"+k,c[k]+(["width","height","font"].includes(k)?"px":""));});if(root.__checkPagination)root.__checkPagination();}
 function applyGestureOpacity(){var v=Number(Settings.get("gestureHudOpacity",72));if(!Number.isFinite(v))v=72;document.documentElement.style.setProperty("--gesture-hud-opacity",String(Math.max(15,Math.min(100,v))/100));}
+function applyStatusInset(top) {
+  if (isDesktop()) return;
+  var px = Math.max(0, Number(top) || 0);
+  document.documentElement.style.setProperty("--safe-t", px + "px");
+  document.body.classList.add("immersive-status");
+}
 function applyTheme() {
   applyGestureOpacity();
   var t = Settings.get("theme", "system");
@@ -107,8 +158,11 @@ function applyTheme() {
     t = window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
   }
   document.body.classList.toggle("light", t === "light");
-  var design=Settings.get("appearance","studio");document.body.dataset.design=APPEARANCES.some(function(a){return a.id===design;})?design:"studio";
-  APPEARANCES.filter(function(a){return a.id!=="classic";}).map(function(a){return a.id;}).forEach(function(n){document.body.classList.toggle("appearance-"+n,Settings.get("appearance","studio")===n);});
+  var appearance=Settings.get("appearance","studio"),list=allAppearances(),design=appearanceById(appearance)?appearance:"studio",keep={};
+  document.body.dataset.design=design;
+  list.forEach(function(a){if(a.id!=="classic"&&a.id===design)keep["appearance-"+a.id]=true;});
+  Array.prototype.slice.call(document.body.classList).forEach(function(c){if(c.indexOf("appearance-")===0&&!keep[c])document.body.classList.remove(c);});
+  Object.keys(keep).forEach(function(c){document.body.classList.add(c);});
   if (App.ready && window.saveHomeSnapshot)saveHomeSnapshot();
   if (App.ready && !isDesktop()) call("device.systemBars",{light:t==="light",background:getComputedStyle(document.body).getPropertyValue("--bg").trim()}).catch(function(){});
 }
@@ -462,6 +516,12 @@ var Router = {
     this.current = entry;
     // Each page owns a distinct DOM root. Late network responses cannot erase another page.
     if (entry.page !== "player" && window.Player && Player.active) Player.destroy();
+    // A source install/enable/uninstall marks home dirty even when it happens inside a sheet or subpage.
+    if (entry.page === "home" && window.HomeNeedsRefresh) {
+      if (entry.root) entry.root.__alive = false;
+      if (window.mainTabs && mainTabs.home) { if (mainTabs.home.root) mainTabs.home.root.__alive = false; delete mainTabs.home; }
+      window.HomeNeedsRefresh = false;
+    }
     var old = document.getElementById("page");
     var cached = !!(restore && entry.root && entry.root.__alive && entry.page !== "player");
     if (!cached && entry.root) entry.root.__alive = false;
@@ -541,7 +601,7 @@ function animateLocalBack(root){if(!motionAllowed()||!root.animate||backPreview)
 function installScrollTop(root,page){
   if(!/^(home|category|library|history|favorites|sources|liveSources|live|downloads|search)$/.test(page))return;
   var button=document.getElementById("back-to-top");if(!button){button=el('<button id="back-to-top" class="back-to-top" aria-label="回到顶部" title="回到顶部" hidden>'+icon("up")+'</button>');document.body.appendChild(button);}
-  function scroller(){if(page==="library")return root.querySelector('.library-merged-content[aria-hidden="false"]')||root;if(page!=="search")return root;var pane=root.querySelector('.search-result-pane[aria-hidden="false"]');return root.querySelector('.search-track.results-on')&&pane?pane:root.querySelector('.search-history-pane')||root;}
+  function scroller(){if(page==="category"&&!isDesktop())return root.querySelector('.discover-pane[aria-hidden="false"]')||root;if(page==="library")return root.querySelector('.library-merged-content[aria-hidden="false"]')||root;if(page!=="search")return root;var pane=root.querySelector('.search-result-pane[aria-hidden="false"]');return root.querySelector('.search-track.results-on')&&pane?pane:root.querySelector('.search-history-pane')||root;}
   function sync(){if(!root.isConnected||Router.current.root!==root)return;button.hidden=scroller().scrollTop<=1;}
   button.onclick=function(){if(root.__cancelCacheRestore)root.__cancelCacheRestore();scroller().scrollTo({top:0,behavior:matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth"});};
   button.classList.toggle("above-source-fab",page==="sources");root.__syncTop=sync;if(!root.__topBound){root.addEventListener("scroll",function(){if(root.__syncTop)root.__syncTop();},true);root.__topBound=true;}sync();requestAnimationFrame(sync);
@@ -711,7 +771,7 @@ function topbarScrollWatch(pageEl) {
 /* ---------- boot / layout recovery ---------- */
 function showStartup(root, message, failed) {
   if(!failed){root.innerHTML="";if(window.renderHomeStartup)renderHomeStartup(root);return;}
-  root.innerHTML = '<div class="startup-status"><div class="startup-version">优幕 1.0.8</div><h2>本地页面初始化</h2><p></p></div>';
+  root.innerHTML = '<div class="startup-status"><div class="startup-version">优幕 1.0.9</div><h2>本地页面初始化</h2><p></p></div>';
   root.querySelector("p").textContent = message;
   if (failed) {
     var b = document.createElement("button"); b.className = "btn btn-primary"; b.textContent = "重新连接";
@@ -736,7 +796,7 @@ function reportLayout(root, pageName) {
       r = root.getBoundingClientRect();
     }
     if (r.width > 1 && r.height > 1 && root.firstChild && nativeBridge()) {
-      call("device.uiReady", {page:pageName, width:Math.round(r.width),height:Math.round(r.height),version:"1.0.8",ready:App.ready}).catch(function(){});
+      call("device.uiReady", {page:pageName, width:Math.round(r.width),height:Math.round(r.height),version:"1.0.9",ready:App.ready}).catch(function(){});
     }
   }); });
 }
@@ -771,9 +831,10 @@ function boot() {
       App.proxyBase = App.info.proxyBase || "";
       document.body.classList.add("platform-" + App.platform);
       if(isDesktop())installWindowBar();
-      return Promise.all([call("settings.all"),call("home.snapshot.get").catch(function(){return {}; })]);
+      return Promise.all([call("settings.all"),InstalledThemes.refresh(),call("home.snapshot.get").catch(function(){return {}; }),isDesktop()?Promise.resolve(0):call("device.statusInset").catch(function(){return {top:0};})]);
     }).then(function (s) {
-      Settings.data = s[0] || {};if(window.restoreHomeSnapshot)restoreHomeSnapshot(s[1]); if(Settings.get("aspect","contain")==="safeFit")Settings.set("aspect","contain"); if(isDesktop()){
+      if(!isDesktop())applyStatusInset(s[3]&&s[3].top);
+      Settings.data = s[0] || {};if(window.restoreHomeSnapshot)restoreHomeSnapshot(s[2]); if(Settings.get("aspect","contain")==="safeFit")Settings.set("aspect","contain"); if(isDesktop()){
         if(Settings.get("playerEngine","web")!=="web")Settings.set("playerEngine","web");
         if(!Settings.get("shortcutV109",false)){var old={back:"Numpad4",forward:"Numpad6",volumeUp:"Numpad8",volumeDown:"Numpad2",boost:"Numpad6"};Object.keys(old).forEach(function(k){if(Settings.get("shortcut:"+k,old[k])===old[k])Settings.set("shortcut:"+k,Shortcut.defaults[k]);});Settings.set("shortcutV109",true);}
       } App.ready = true; boot.running = false; applyTheme(); applyLayoutWidth();
@@ -891,6 +952,7 @@ function openAppShortcut(v){var page=typeof v==="string"?v:v&&v.page;if(!App.rea
 Events.on("appShortcut",openAppShortcut);
 // Android system back is dispatched by AndroidX; no competing in-app edge gesture.
 Events.on("playerInsets",function(v){if(Router.current&&Router.current.page==="player")document.documentElement.style.setProperty("--player-status",(Number(v&&v.top)||0)+"px");});
+Events.on("statusInset",function(v){applyStatusInset(v&&v.top);});
 Events.on("shortcutAvailable",function(){if(App.ready)call("device.takeShortcut").then(openAppShortcut).catch(function(){});});
 
 function watchDramaKey(source,drama){return String(drama&&drama.id||String(source||"")+":title:"+String(drama&& (drama.title||drama.name)||"影视"));}
@@ -946,3 +1008,22 @@ function windowsKernelPanel(onChange){
 
 function skipSettingKey(source,drama,kind){drama=drama||{};var id=String(drama.sourceId||drama.id||drama.title||drama.name||"");if(id.startsWith(source+":"))id=id.slice(source.length+1);return "skip-v7:"+encodeURIComponent(String(source))+":"+encodeURIComponent(id)+":"+kind;}
 function skipSettingValue(source,drama,kind){var per=Settings.get(skipSettingKey(source,drama,kind),null);if(per==null&&drama.id&&String(drama.id).startsWith(source+":"))per=Settings.get("skip:"+drama.id+":"+kind,null);if(per==null)per=Settings.get("skipDefaultV2:"+kind,0);return Math.max(0,Math.min(180,Number(per)||0));}
+
+/* Persist uncaught WebView errors into the host log folder (Android / Windows 软件日志). */
+(function(){
+  var sent=0,lastAt=0,recent={};
+  function record(scope,message,extra){
+    try{
+      if(!App.ready||!App.info||(App.platform!=="android"&&App.platform!=="windows"))return;
+      var now=Date.now();if(sent>=40||now-lastAt<150)return;var key=String(message||"").slice(0,120);if(recent[key]&&now-recent[key]<4000)return;recent[key]=now;sent++;lastAt=now;
+      var page=Router.current&&Router.current.page||"";var text="[JS "+scope+(page?" @ "+page:"")+"] "+(String(message||"Unknown error").slice(0,900))+(extra?"\n"+String(extra).slice(0,5000):"");
+      call("logs.append",{file:"app.log",text:text}).catch(function(){});
+    }catch(_){}
+  }
+  window.addEventListener("error",function(ev){
+    try{if(ev&&ev.target&&ev.target!==window&&ev.target.tagName)return;var msg=ev&&ev.message?ev.message:"Script error";var where=ev&&ev.filename?" ("+String(ev.filename).split("/").pop()+":"+ev.lineno+":"+ev.colno+")":"";record("error",msg+where,ev&&ev.error&&ev.error.stack);}catch(_){}
+  },true);
+  window.addEventListener("unhandledrejection",function(ev){
+    try{var r=ev&&ev.reason;var msg=r&&r.message?r.message:String(r||"Unhandled rejection");record("promise",msg,r&&r.stack);}catch(_){}
+  });
+})();

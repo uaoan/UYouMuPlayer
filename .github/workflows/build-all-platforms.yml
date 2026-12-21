@@ -1,0 +1,386 @@
+name: Build All Platforms
+
+on:
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: "Comma separated: android,tv,windows,macos,ios (empty = all)"
+        required: false
+        default: ""
+        type: string
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: all-platforms-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  android:
+    name: Android APK
+    if: ${{ github.event_name == 'push' || github.event.inputs.platforms == '' || contains(github.event.inputs.platforms, 'android') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - name: Install Android SDK packages
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMGR="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$SDKMGR" || SDKMGR="$(command -v sdkmanager)"
+          yes | "$SDKMGR" --sdk_root="$SDK" --licenses >/dev/null || true
+          "$SDKMGR" --sdk_root="$SDK" "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          ls "$SDK/platforms" "$SDK/build-tools"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14"
+
+      - name: Prepare signing config
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "$KEYSTORE_B64" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > release.keystore
+            {
+              echo "storeFile=release.keystore"
+              echo "storePassword=$KEYSTORE_PASSWORD"
+              echo "keyAlias=$KEY_ALIAS"
+              echo "keyPassword=$KEY_PASSWORD"
+            } > keystore.properties
+            echo "SIGNED=1" >> "$GITHUB_ENV"
+          else
+            echo "SIGNED=0" >> "$GITHUB_ENV"
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret is not configured; producing an unsigned release APK."
+          fi
+
+      - name: Assemble release APK
+        run: gradle :androidApp:assembleRelease --console=plain --no-daemon --stacktrace
+
+      - name: Verify signature and collect APK
+        run: |
+          set -euo pipefail
+          APK=$(find androidApp/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1)
+          test -n "$APK"
+          VERSION=$(grep -oE 'versionName = "[^"]+"' androidApp/build.gradle.kts | head -n 1 | cut -d'"' -f2)
+          mkdir -p dist
+          if [ "$SIGNED" = "1" ]; then
+            BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+            "$BT/apksigner" verify --verbose --print-certs "$APK" | head -n 12
+            cp "$APK" "dist/YouMu-${VERSION}-Android.apk"
+            cp "$APK" "dist/优幕-${VERSION}-Android.apk"
+          else
+            cp "$APK" "dist/YouMu-${VERSION}-Android-unsigned.apk"
+            cp "$APK" "dist/优幕-${VERSION}-Android-unsigned.apk"
+          fi
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Android-APK
+          path: dist/*Android*.apk
+          if-no-files-found: error
+
+  android-tv:
+    name: Android TV APK
+    if: ${{ github.event_name == 'push' || github.event.inputs.platforms == '' || contains(github.event.inputs.platforms, 'tv') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - name: Install Android SDK packages
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMGR="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$SDKMGR" || SDKMGR="$(command -v sdkmanager)"
+          yes | "$SDKMGR" --sdk_root="$SDK" --licenses >/dev/null || true
+          "$SDKMGR" --sdk_root="$SDK" "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          ls "$SDK/platforms" "$SDK/build-tools"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14"
+
+      - name: Prepare TV signing config
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "$KEYSTORE_B64" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > UYouMuPlayerTV/release.keystore
+            {
+              echo "storeFile=release.keystore"
+              echo "storePassword=$KEYSTORE_PASSWORD"
+              echo "keyAlias=$KEY_ALIAS"
+              echo "keyPassword=$KEY_PASSWORD"
+            } > UYouMuPlayerTV/keystore.properties
+            echo "TV_SIGNED=1" >> "$GITHUB_ENV"
+          else
+            echo "TV_SIGNED=0" >> "$GITHUB_ENV"
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret is not configured; producing an unsigned TV release APK."
+          fi
+
+      - name: Assemble TV release APK
+        run: gradle -p UYouMuPlayerTV :tvApp:assembleRelease --console=plain --no-daemon --stacktrace
+
+      - name: Verify TV signature and collect APK
+        run: |
+          set -euo pipefail
+          APK=$(find UYouMuPlayerTV/tvApp/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1)
+          test -n "$APK"
+          VERSION=$(grep -oE 'versionName = "[^"]+"' UYouMuPlayerTV/tvApp/build.gradle.kts | head -n 1 | cut -d'"' -f2)
+          mkdir -p dist
+          if [ "$TV_SIGNED" = "1" ]; then
+            BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+            "$BT/apksigner" verify --verbose --print-certs "$APK" | head -n 12
+            cp "$APK" "dist/YouMu-${VERSION}-AndroidTV.apk"
+            cp "$APK" "dist/优幕-${VERSION}-AndroidTV.apk"
+          else
+            cp "$APK" "dist/YouMu-${VERSION}-AndroidTV-unsigned.apk"
+            cp "$APK" "dist/优幕-${VERSION}-AndroidTV-unsigned.apk"
+          fi
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AndroidTV-APK
+          path: dist/*AndroidTV*.apk
+          if-no-files-found: error
+
+  windows:
+    name: Windows Green Build
+    if: ${{ github.event_name == 'push' || github.event.inputs.platforms == '' || contains(github.event.inputs.platforms, 'windows') }}
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          architecture: x64
+          cache: gradle
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build desktop app image
+        shell: pwsh
+        run: gradle :desktopApp:createDistributable --console=plain --no-daemon --stacktrace
+
+      - name: Build installer wizard jar
+        shell: pwsh
+        run: gradle :installerApp:jar --console=plain --no-daemon --stacktrace
+
+      - name: Package portable folder ZIP, setup EXE and single green EXE
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          python tools/ci_package_windows.py
+          if ($LASTEXITCODE -ne 0) { throw "packaging failed with $LASTEXITCODE" }
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - name: Collect Windows artifacts
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path desktopApp/build.gradle.kts -Pattern 'packageVersion\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $dist = "dist"
+          $zip = Get-ChildItem $dist -Filter "*免安装版.zip" | Select-Object -First 1
+          $setup = Get-ChildItem $dist -Filter "*安装向导.exe" | Select-Object -First 1
+          $green = Get-ChildItem $dist -Filter "*绿色版.exe" | Select-Object -First 1
+          if ($zip) { Copy-Item $zip.FullName "$dist/YouMu-$version-Windows-green-folder.zip" -Force }
+          if ($setup) { Copy-Item $setup.FullName "$dist/YouMu-$version-Windows-setup.exe" -Force }
+          if ($green) { Copy-Item $green.FullName "$dist/YouMu-$version-Windows-green-single.exe" -Force }
+          Get-ChildItem $dist | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Windows-Green
+          path: |
+            dist/YouMu-*-Windows-green-folder.zip
+            dist/YouMu-*-Windows-green-single.exe
+            dist/YouMu-*-Windows-setup.exe
+          if-no-files-found: error
+
+  macos:
+    name: macOS App (ZIP / DMG / PKG)
+    if: ${{ github.event_name == 'push' || github.event.inputs.platforms == '' || contains(github.event.inputs.platforms, 'macos') }}
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          architecture: aarch64
+          cache: gradle
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14"
+
+      - name: Build JVM backend (shared Kotlin core)
+        run: bash macOSApp/build-backend.sh
+
+      - name: Build macOS app (Xcode)
+        run: |
+          set -o pipefail
+          VERSION=$(grep -oE 'packageVersion = "[^"]+"' desktopApp/build.gradle.kts | head -n 1 | cut -d'"' -f2)
+          xcodebuild -project macOSApp/YouMu.xcodeproj -scheme YouMuMacOS -configuration Release \
+            -derivedDataPath build/macos \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            MARKETING_VERSION="$VERSION" \
+            -quiet build
+
+      - name: Ad-hoc sign nested runtime and app bundle
+        run: |
+          set -euo pipefail
+          APP="build/macos/Build/Products/Release/YouMuMacOS.app"
+          ls -la "$APP/Contents"
+          find "$APP" -type f -print0 | while IFS= read -r -d '' f; do
+            if file -b "$f" | grep -q 'Mach-O'; then
+              codesign --force --sign - --timestamp=none "$f"
+            fi
+          done
+          codesign --force --sign - --timestamp=none "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP" || true
+
+      - name: Package folder ZIP, DMG and PKG
+        run: |
+          set -euo pipefail
+          APP="build/macos/Build/Products/Release/YouMuMacOS.app"
+          VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")
+          echo "macOS version: $VERSION"
+          rm -rf dist build/mac-stage build/mac-pkg-root
+          mkdir -p dist build/mac-stage build/mac-pkg-root
+          cp -R "$APP" "build/mac-pkg-root/优幕.app"
+          cp -R "$APP" "build/mac-stage/优幕.app"
+          ln -s /Applications "build/mac-stage/Applications"
+          ditto -c -k --keepParent "build/mac-pkg-root/优幕.app" "dist/YouMu-${VERSION}-macOS-arm64-app-folder.zip"
+          hdiutil create -volname "优幕" -srcfolder "build/mac-stage" -ov -format UDZO "dist/YouMu-${VERSION}-macOS-arm64.dmg"
+          pkgbuild --root "build/mac-pkg-root" --install-location /Applications \
+            --identifier com.umovie.app.macos --version "$VERSION" \
+            "dist/YouMu-${VERSION}-macOS-arm64.pkg"
+          ls -lh dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macOS-Apps
+          path: |
+            dist/YouMu-*-macOS-arm64.dmg
+            dist/YouMu-*-macOS-arm64.pkg
+            dist/YouMu-*-macOS-arm64-app-folder.zip
+          if-no-files-found: error
+
+  ios:
+    name: iOS IPA
+    if: ${{ github.event_name == 'push' || github.event.inputs.platforms == '' || contains(github.event.inputs.platforms, 'ios') }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build iOS app (unsigned)
+        run: |
+          set -o pipefail
+          VERSION=$(grep -oE 'packageVersion = "[^"]+"' desktopApp/build.gradle.kts | head -n 1 | cut -d'"' -f2)
+          xcodebuild -project iosApp/YouMu.xcodeproj -scheme YouMuIOS -configuration Release \
+            -sdk iphoneos -derivedDataPath build/ios \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            MARKETING_VERSION="$VERSION" \
+            -quiet build
+
+      - name: Package unsigned IPA and app folder ZIP
+        run: |
+          set -euo pipefail
+          APP="build/ios/Build/Products/Release-iphoneos/YouMuIOS.app"
+          ls -la "$APP"
+          VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist" || echo 1.0.9)
+          echo "iOS version: $VERSION"
+          rm -rf dist && mkdir -p dist/Payload
+          cp -R "$APP" dist/Payload/
+          ditto -c -k --keepParent "$APP" "dist/YouMu-${VERSION}-iOS-app-folder.zip"
+          (cd dist && zip -qry "YouMu-${VERSION}-iOS-unsigned.ipa" Payload)
+          rm -rf dist/Payload
+          ls -lh dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iOS-IPA
+          path: |
+            dist/YouMu-*-iOS-unsigned.ipa
+            dist/YouMu-*-iOS-app-folder.zip
+          if-no-files-found: error
+
+  release:
+    name: Publish builds to GitHub Release
+    needs: [android, android-tv, windows, macos, ios]
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: List collected artifacts
+        run: find artifacts -type f -exec ls -lh {} \; || true
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: cloud-build-${{ github.run_number }}
+          name: 优幕 1.0.9 云编译 #${{ github.run_number }}
+          body: |
+            由 GitHub Actions 自动编译的全平台安装包（#${{ github.run_number }}）。
+
+            - Android：Release APK
+            - Android TV：Release APK（优幕 TV 1.0.9-TV）
+            - Windows：绿色版文件夹 ZIP / 单文件绿色版 EXE / 安装向导 EXE
+            - macOS：DMG、PKG、App 文件夹 ZIP（ad-hoc 签名，Apple Silicon）
+            - iOS：未签名 IPA、App 文件夹 ZIP（需自行使用开发者证书或侧载工具签名安装）
+          files: artifacts/**/*
+          fail_on_unmatched_files: false

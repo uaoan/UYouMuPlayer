@@ -398,8 +398,11 @@ fun main(args: Array<String>) {
     val dataDir = File(System.getenv("APPDATA") ?: System.getProperty("user.home"), "UMoviePlayer")
     dataDir.mkdirs()
     val journal = DesktopLifecycle(dataDir)
+    journal.installCrashHandler()
+    journal.appLog("APP", "process start pid=${ProcessHandle.current().pid()} java=${System.getProperty("java.version")} os=${System.getProperty("os.name")} ${System.getProperty("os.version")}")
     val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
     Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+        journal.crash(thread, error)
         journal.log("Uncaught [${thread.name}]: ${error.stackTraceToString()}")
         previousHandler?.uncaughtException(thread, error) ?: error.printStackTrace()
     }

@@ -56,6 +56,7 @@ class MainActivity : ComponentActivity() {
     private var activityForeground = false
     private var themeBackground = 0xFF0E1013.toInt()
     private var lightStatusBars = false
+    private var statusInsetDp = -1f
     private var pendingShortcut: String? = null
     private var exo: NativePlayback? = null
     private var pipEnabled = false
@@ -82,6 +83,7 @@ class MainActivity : ComponentActivity() {
     }
     private fun startupLog(message: String) {
         Log.i("UMovieStartup", message.take(500))
+        AppLog.log("STARTUP", message)
         runCatching {
             val f = File(filesDir, "startup.log")
             if (f.length() > 128 * 1024) f.delete()
@@ -310,10 +312,16 @@ class MainActivity : ComponentActivity() {
             val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             val left = if (immersivePlayback) 0 else safe.left
-            val top = if (immersivePlayback || playerEdgeToEdge) 0 else safe.top
-            val statusTop = if (immersivePlayback || !playerEdgeToEdge) 0 else insets.getInsets(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout()).top
+            // Content is drawn edge-to-edge behind the transparent status bar. The web layer
+            // receives the status-bar inset and pads each page's top header instead.
+            val top = 0
+            val statusTop = insets.getInsets(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout()).top
             val cssTop = statusTop / resources.displayMetrics.density
             if(playerEdgeToEdge)emit("playerInsets", JSONObject().put("top",cssTop).toString())
+            if(cssTop != statusInsetDp){
+                statusInsetDp = cssTop
+                emit("statusInset", JSONObject().put("top", cssTop).put("bottom", safe.bottom / resources.displayMetrics.density).toString())
+            }
             val right = if (immersivePlayback) 0 else safe.right
             val bottom = if (immersivePlayback) 0 else maxOf(safe.bottom, ime.bottom)
             v.setPadding(left, top, right, bottom)
@@ -530,6 +538,8 @@ class MainActivity : ComponentActivity() {
                 if (p.optInt("width") > 1 && p.optInt("height") > 1) {
                     val firstReady = !pageReady
                     pageReady = true
+                    val uiPage = p.optString("page")
+                    if (uiPage.isNotEmpty()) UmengStats.page(this@MainActivity, uiPage)
                     if (p.optBoolean("ready")) {
                         jsReady = true
                         while (pickerEvents.isNotEmpty()) {
@@ -636,6 +646,13 @@ class MainActivity : ComponentActivity() {
                 if(playerEdgeToEdge) contentFrame?.let { it.setPadding(it.paddingLeft,0,it.paddingRight,it.paddingBottom) }
                 contentFrame?.let { ViewCompat.requestApplyInsets(it) }
                 ok(id,JSONObject().put("top",if(playerEdgeToEdge && !immersivePlayback)inset/resources.displayMetrics.density else 0f))
+            }
+            "device.statusInset" -> {
+                val insets = contentFrame?.let { ViewCompat.getRootWindowInsets(it) }
+                val top = (insets?.getInsets(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout())?.top ?: 0) / resources.displayMetrics.density
+                val bottom = (insets?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0) / resources.displayMetrics.density
+                if (top != statusInsetDp) statusInsetDp = top
+                ok(id, JSONObject().put("top", top).put("bottom", bottom))
             }
             "device.systemBars" -> {
                 val light = p.optBoolean("light", false)
@@ -768,11 +785,13 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         activityForeground = true
         restoreSystemBrightness()
+        UmengStats.resume(this)
         emit("appResumed", "{}")
     }
     override fun onPause() {
         activityForeground = false
         restoreSystemBrightness()
+        UmengStats.pause(this)
         emit("appPaused", "{}")
         super.onPause()
     }

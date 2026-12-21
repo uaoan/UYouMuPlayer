@@ -7,8 +7,9 @@ import java.util.Base64
 
 class Core(dataDir: File, val platformName: String) {
     val store = Store(dataDir)
+    val themes = ThemeStore(store)
     val liveSources = LiveSourceData(store)
-    val remoteApp = RemoteAppConfig(store, platformName)
+    val remoteApp = RemoteAppConfig(store, platformName, themes)
     private val noticeImages = NoticeImageCache(File(dataDir,"notice-images"))
     val modules = ModuleStore(store)
     val runtime = ModuleRuntime(store, modules)
@@ -142,10 +143,14 @@ class Core(dataDir: File, val platformName: String) {
             "downloads.action" -> return downloads.action(p)
             "downloads.play" -> return downloads.play(p.getString("id"))
             "settings.set" -> {
-                store.setSetting(p.optString("key"), p.opt("value"))
-                if(p.optString("key")=="downloadThreads")downloads.pump()
+                val key=p.optString("key");val value=p.opt("value")
+                store.setSetting(key, value)
+                remoteApp.noteUserThemeSetting(key, value)
+                if(key=="downloadThreads")downloads.pump()
                 return true
             }
+            "themes.list" -> return themes.list()
+            "themes.css" -> return themes.css(p.optString("id"))
 
             "liveSources.list" -> return liveSources.list()
             "liveSources.save" -> return liveSources.save(p)
@@ -341,6 +346,11 @@ class Core(dataDir: File, val platformName: String) {
                 runCatching { eventSink?.invoke("tvboxDownload", ev.toString()) }
             }
             "tvbox.jsCall" -> return tvboxEngine.jsCall(p)
+
+            "logs.list" -> return AppLogs.list(store.dir, platformName)
+            "logs.read" -> return AppLogs.read(store.dir, platformName, p.optString("id"))
+            "logs.clear" -> return AppLogs.clear(store.dir, platformName)
+            "logs.append" -> { AppLogs.append(store.dir, platformName, p.optString("file", "app.log"), p.optString("text")); return true }
 
             "net.request" -> {
                 val headers = HashMap<String, String>()
