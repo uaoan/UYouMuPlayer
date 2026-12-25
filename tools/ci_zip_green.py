@@ -4,6 +4,10 @@ Zip root contains the single folder: 优幕/ (优幕.exe, app/, runtime/ ...).""
 import os
 import re
 import zipfile
+import sys
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
