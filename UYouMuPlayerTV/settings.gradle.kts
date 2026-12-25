@@ -1,6 +1,8 @@
 pluginManagement {
     repositories {
         google()
+        maven("https://maven.aliyun.com/repository/public")
+        maven("https://maven.aliyun.com/repository/central")
         mavenCentral()
         gradlePluginPortal()
     }
@@ -9,6 +11,8 @@ pluginManagement {
 dependencyResolutionManagement {
     repositories {
         google()
+        maven("https://maven.aliyun.com/repository/public")
+        maven("https://maven.aliyun.com/repository/central")
         mavenCentral()
     }
 }

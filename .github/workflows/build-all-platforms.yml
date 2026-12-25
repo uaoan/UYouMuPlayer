@@ -141,7 +141,15 @@ jobs:
           } > UYouMuPlayerTV/keystore.properties
 
       - name: Assemble TV normal release APK
-        run: gradle -p UYouMuPlayerTV :tvApp:assembleRelease --console=plain --no-daemon --stacktrace
+        run: |
+          for i in 1 2 3; do
+            if gradle -p UYouMuPlayerTV :tvApp:assembleRelease --console=plain --no-daemon --stacktrace; then
+              break
+            fi
+            echo "::warning::TV build attempt $i failed, retrying in 30s..."
+            sleep 30
+          done
+          test -d UYouMuPlayerTV/tvApp/build/outputs/apk/release
 
       - name: Verify TV signature and collect APK
         run: |
@@ -211,7 +219,15 @@ jobs:
           } > UYouMuPlayerTV/keystore.properties
 
       - name: Assemble TV low-api release APK
-        run: gradle -p UYouMuPlayerTV :tvAppLow:assembleRelease --console=plain --no-daemon --stacktrace
+        run: |
+          for i in 1 2 3; do
+            if gradle -p UYouMuPlayerTV :tvAppLow:assembleRelease --console=plain --no-daemon --stacktrace; then
+              break
+            fi
+            echo "::warning::TV build attempt $i failed, retrying in 30s..."
+            sleep 30
+          done
+          test -d UYouMuPlayerTV/tvAppLow/build/outputs/apk/release
 
       - name: Verify TV low signature and collect APK
         run: |
