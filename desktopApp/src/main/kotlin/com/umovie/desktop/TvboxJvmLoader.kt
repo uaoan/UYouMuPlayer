@@ -17,15 +17,18 @@ object TvboxJvmLoader {
     private const val X_DESC = "(Ljava/lang/String;Ljava/util/HashMap;Ljava/util/Map;)Ljava/lang/String;"
 
     fun classLoader(jarFile: File): ClassLoader {
-        val out = File(jarFile.parentFile, jarFile.nameWithoutExtension + ".jvm.jar")
+        val out = File(jarFile.parentFile, jarFile.nameWithoutExtension + ".jvm2.jar")
         if (!out.isFile || out.length() < 64 || out.lastModified() < jarFile.lastModified()) {
             val dex = ZipFile(jarFile).use { z ->
                 val e = z.getEntry("classes.dex") ?: z.getEntry("classes2.dex")
                     ?: throw IllegalStateException("插件内未找到 classes.dex")
                 z.getInputStream(e).use { it.readBytes() }
             }
-            val tmp = File(jarFile.parentFile, jarFile.nameWithoutExtension + ".jvm.tmp")
-            Dex2jar.from(dex).to(tmp.toPath())
+            val raw = File(jarFile.parentFile, jarFile.nameWithoutExtension + ".jvm.raw.tmp")
+            Dex2jar.from(dex).to(raw.toPath())
+            val tmp = File(jarFile.parentFile, jarFile.nameWithoutExtension + ".jvm2.tmp")
+            fixFrames(raw, tmp)
+            raw.delete()
             if (out.exists()) out.delete()
             if (!tmp.renameTo(out)) { tmp.copyTo(out, true); tmp.delete() }
         }
@@ -42,6 +45,34 @@ object TvboxJvmLoader {
                     }
                 }
                 return super.findClass(name)
+            }
+        }
+    }
+
+    /** 重算 d2j 输出的 Java 7+ StackMapTable 栈帧，避免 JVM VerifyError。 */
+    private fun fixFrames(input: File, output: File) {
+        ZipFile(input).use { zin ->
+            java.util.zip.ZipOutputStream(output.outputStream().buffered()).use { zout ->
+                val entries = zin.entries()
+                while (entries.hasMoreElements()) {
+                    val en = entries.nextElement()
+                    zout.putNextEntry(java.util.zip.ZipEntry(en.name))
+                    val bytes = zin.getInputStream(en).use { it.readBytes() }
+                    if (!en.isDirectory && en.name.endsWith(".class")) {
+                        zout.write(
+                            runCatching {
+                                val cw = object : ClassWriter(ClassReader(bytes), ClassWriter.COMPUTE_FRAMES) {
+                                    override fun getCommonSuperClass(type1: String, type2: String): String {
+                                        return try { super.getCommonSuperClass(type1, type2) } catch (_: Throwable) { "java/lang/Object" }
+                                    }
+                                }
+                                ClassReader(bytes).accept(cw, ClassReader.EXPAND_FRAMES)
+                                cw.toByteArray()
+                            }.getOrElse { bytes }
+                        )
+                    } else zout.write(bytes)
+                    zout.closeEntry()
+                }
             }
         }
     }

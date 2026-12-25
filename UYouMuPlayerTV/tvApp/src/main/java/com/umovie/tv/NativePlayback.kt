@@ -130,7 +130,7 @@ class NativePlayback(private val activity: Activity, private val frame: FrameLay
         when (p.optString("action")) {
             "open" -> {
                 close(); generation = p.optLong("generation"); lastError = ""; recoveringLive = false
-                val mode = p.optString("decoder", "software")
+                val mode = p.optString("decoder", "auto")
                 val selector = MediaCodecSelector { mime, secure, tunneling ->
                     val all = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
                     // Decoder preference applies to video only. AAC/Opus and other audio
@@ -139,7 +139,7 @@ class NativePlayback(private val activity: Activity, private val frame: FrameLay
                     else when (mode) {
                         "hardware" -> all.sortedByDescending { it.hardwareAccelerated }
                         "software" -> all.sortedByDescending { it.softwareOnly }
-                        else -> all
+                        else -> all.sortedByDescending { it.hardwareAccelerated }
                     }
                 }
                 val renderer = DefaultRenderersFactory(activity).setMediaCodecSelector(selector).setEnableDecoderFallback(true)
@@ -172,6 +172,7 @@ class NativePlayback(private val activity: Activity, private val frame: FrameLay
                 })
                 val item = MediaItem.Builder().setUri(p.getString("url"))
                 if (p.optBoolean("hls")) item.setMimeType(MimeTypes.APPLICATION_M3U8)
+                if (p.optBoolean("dash")) item.setMimeType(MimeTypes.APPLICATION_MPD)
                 exo.setMediaItem(item.build()); exo.playWhenReady = true; exo.prepare()
                 handler.removeCallbacks(ticker); handler.post(ticker)
             }

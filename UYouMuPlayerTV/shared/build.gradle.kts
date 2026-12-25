@@ -20,11 +20,19 @@ dependencies {
     api("org.mozilla:rhino:1.8.0")
     api("org.jsoup:jsoup:1.18.3")
     api("com.google.code.gson:gson:2.11.0")
+    api("com.google.zxing:core:3.5.4")
+    api("org.nanohttpd:nanohttpd:2.3.1")
+    implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:4.12.0")
+    compileOnly("wang.harlon.quickjs:wrapper-java:3.2.3")
     api("org.apache.logging.log4j:log4j-api:2.24.3")
     compileOnly("io.github.dokar3:quickjs-kt-jvm:1.0.0-alpha13")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
     compileOnly("org.json:json:20240303")
     compileOnly(files("libs/android-stubs.jar"))
+    compileOnly(files("libs/thunder.jar"))
+    api("com.thoughtworks.xstream:xstream:1.4.21")
+    api("commons-io:commons-io:2.22.0")
+    implementation("com.googlecode.juniversalchardet:juniversalchardet:1.0.3")
 }
 // Native LAN integration test; test-only JSON dependency, no extra app runtime dependency.
 dependencies { testImplementation("org.json:json:20240303") }
@@ -90,3 +98,13 @@ tasks.register<JavaExec>("liveSourceDataIntegration") {
     classpath = sourceSets["test"].runtimeClasspath
     mainClass.set("com.umovie.core.LiveSourceDataIntegrationKt")
 }
+
+tasks.register<JavaExec>("themeSwitchIntegration") {
+    group = "verification"
+    description = "Theme package install/list/CSS and remote themeSwitch on/off backup-restore integration test"
+    dependsOn("testClasses")
+    workingDir = rootProject.projectDir
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("com.umovie.core.ThemeSwitchIntegrationKt")
+}
+

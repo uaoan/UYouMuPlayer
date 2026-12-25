@@ -5,7 +5,6 @@ import java.io.DataOutputStream
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
-import java.util.Base64
 
 /** Durable private application data. Each announcement image position has one current URL. */
 class NoticeImageCache(private val directory: File) {

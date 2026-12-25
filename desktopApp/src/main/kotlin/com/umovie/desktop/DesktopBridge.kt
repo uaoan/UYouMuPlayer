@@ -111,15 +111,19 @@ class DesktopBridge(
     }
     fun requestExit() { if (!closed.get()) exit() }
     @Volatile var sendScript: ((String) -> Unit)? = null
-    private val pool = Executors.newFixedThreadPool(6) { r -> Thread(r, "desktop-bridge").apply { isDaemon = true } }
+    private val pool = Executors.newFixedThreadPool(8) { r -> Thread(r, "desktop-bridge").apply { isDaemon = true } }
+    private val sourcePool = Executors.newCachedThreadPool { r -> Thread(r, "source-bridge").apply { isDaemon = true } }
     private val playbackPool=Executors.newFixedThreadPool(3){r->Thread(r,"playback-resolve").apply{isDaemon=true}}
+    private val nativeCorePool=Executors.newCachedThreadPool{ r -> Thread(r, "win-native-core").apply { isDaemon = true } }
+    private val winNativePlayer by lazy { WinNativePlayer(core.store.dir.absolutePath, diagnostic) }
     fun close() {
         if (!closed.compareAndSet(false, true)) return
         val clearWindowHooks = Runnable { stopDrag(); fullscreenDevice?.let{if(it.fullScreenWindow===awtWindow)it.fullScreenWindow=null};fullscreenDevice=null;awtWindow.removeWindowFocusListener(focusListener) }
         if (SwingUtilities.isEventDispatchThread()) clearWindowHooks.run() else SwingUtilities.invokeLater(clearWindowHooks)
         sendScript = null; onUiReady = null; onWindowLayout = null; nativeOpen = null
         standaloneWindow = null; standaloneFullscreen = null
-        pool.shutdownNow(); playbackPool.shutdownNow()
+        runCatching { winNativePlayer.closeAll() }
+        pool.shutdownNow(); sourcePool.shutdownNow(); playbackPool.shutdownNow(); nativeCorePool.shutdownNow()
     }
 
     private fun failed(id: Int, label: String, error: RuntimeException) {
@@ -140,7 +144,47 @@ class DesktopBridge(
                 handleDevice(method, params, id)
                 return
             }
-            (if(method=="source.resolve"||method=="proxy.prepare"||method=="downloads.play")playbackPool else pool).execute {
+            if (method.startsWith("winPlayer.")) {
+                nativeCorePool.execute {
+                    try {
+                        val pj = runCatching { JSONObject(params) }.getOrDefault(JSONObject())
+                        val r = if (method == "winPlayer.pickExternalKernel") {
+                            val mode = pj.optString("mode", "dir")
+                            val folders = mode != "dll"
+                            val files = openNative(
+                                if (folders) "选择外部播放内核文件夹（含 libvlc.dll 或 libmpv-2.dll）" else "选择内核库文件（libvlc.dll / libmpv-2.dll）",
+                                folders = folders, accept = if (folders) "*/*" else ".dll"
+                            )
+                            val f = files.firstOrNull()
+                            if (f == null) JSONObject().put("ok", true).put("cancelled", true)
+                            else winNativePlayer.addExternalKernel(f.absolutePath, pj.optString("name", ""))
+                        } else winNativePlayer.handle(method, pj)
+                        if (r.optBoolean("ok", true)) ok(id, r) else resolve(id, r.toString())
+                    } catch (t: Throwable) {
+                        resolve(id, JSONObject().put("ok", false).put("error", t.message ?: "原生播放器调用失败").toString())
+                    }
+                }
+                return
+            }
+            if (method.startsWith("winMpv.")) {
+                MpvBridge.scriptEval = { code -> SwingUtilities.invokeLater { sendScript?.invoke(code) } }
+                pool.execute {
+                    try {
+                        val pj = runCatching { JSONObject(params) }.getOrDefault(JSONObject())
+                        val mj = MpvBridge.handle(method, pj)
+                        if (mj.optBoolean("ok")) ok(id, mj) else resolve(id, mj.toString())
+                    } catch (e: Throwable) {
+                        resolve(id, JSONObject().put("ok", false).put("error", e.message ?: "mpv error").toString())
+                    }
+                }
+                return
+            }
+            val targetPool = when {
+                method == "source.resolve" || method == "proxy.prepare" || method == "downloads.play" -> playbackPool
+                method == "source.catalog" || method == "source.categories" || method == "source.search" || method == "source.detail" || method.startsWith("tvbox.") -> sourcePool
+                else -> pool
+            }
+            targetPool.execute {
                 if (!closed.get()) try { resolve(id, core.dispatch(method, params)) }
                 catch (e: RuntimeException) { failed(id, method, e) }
             }
@@ -172,6 +216,15 @@ class DesktopBridge(
             }
             "device.openExternal" -> pool.execute {
                 runCatching{val uri=java.net.URI(p.getString("url"));require(uri.scheme in listOf("https","http")&&uri.host!=null);java.awt.Desktop.getDesktop().browse(uri);ok(id,true)}.onFailure{resolve(id,JSONObject().put("ok",false).put("error","无法打开浏览器").toString())}
+            }
+            "device.webDialog" -> {
+                try {
+                    val u = p.optString("url").trim()
+                    require(u.startsWith("http://") || u.startsWith("https://")) { "链接无效" }
+                    Thread({ openDesktopWebAuth(u, p, id) }, "sw-view-auth-window").apply { isDaemon = true }.start()
+                } catch (e: Throwable) {
+                    resolve(id, JSONObject().put("ok", false).put("error", e.message ?: "无法打开网页").toString())
+                }
             }
             "device.downloadUpdate" -> {
                 if(!updating.compareAndSet(false,true)){resolve(id,JSONObject().put("ok",false).put("error","正在下载更新").toString());return}
@@ -269,6 +322,17 @@ class DesktopBridge(
                     if(dest==null)emit("liveSourcesExported",JSONObject().put("cancelled",true).toString()) else {dest!!.writeBytes(bytes);emit("liveSourcesExported",JSONObject().put("ok",true).toString())}
                 }catch(e:Throwable){emit("liveSourcesExported",JSONObject().put("error",e.message?:"导出失败").toString())} }
             }
+            "device.exportThemeZip" -> {
+                ok(id,true)
+                pool.execute { try {
+                    val bytes=java.util.Base64.getDecoder().decode(p.optString("base64"))
+                    val rawName=p.optString("name").ifBlank{"优幕-主题.zip"}.replace(Regex("[\\\\/:*?\"<>|]"),"_")
+                    val defName=if(rawName.endsWith(".zip",true))rawName else "$rawName.zip"
+                    var dest:File?=null
+                    SwingUtilities.invokeAndWait { val d=FileDialog(awtWindow as? Frame,"导出主题外观",FileDialog.SAVE);d.file=defName;d.isVisible=true;if(d.directory!=null&&d.file!=null)dest=File(d.directory,if(d.file.endsWith(".zip",true))d.file else d.file+".zip");d.dispose() }
+                    if(dest==null)emit("themeExported",JSONObject().put("cancelled",true).toString()) else {dest!!.writeBytes(bytes);emit("themeExported",JSONObject().put("ok",true).put("path",dest!!.absolutePath).toString())}
+                }catch(e:Throwable){emit("themeExported",JSONObject().put("error",e.message?:"导出失败").toString())} }
+            }
             "device.exportModules" -> {
                 ok(id,true)
                 pool.execute { try {
@@ -335,5 +399,178 @@ class DesktopBridge(
             }
             else -> ok(id, JSONObject().put("unsupported", true))
         }
+    }
+
+    private fun openDesktopWebAuth(startUrl: String, p: JSONObject, id: Int) {
+        val result = java.util.concurrent.atomic.AtomicReference<JSONObject?>(null)
+        try {
+            System.setProperty("org.eclipse.swt.browser.DefaultType", "edge")
+            val disp = org.eclipse.swt.widgets.Display()
+            val shell = org.eclipse.swt.widgets.Shell(disp)
+            shell.text = p.optString("title", "网页授权 - 扫码 / APP 登录")
+            shell.setSize(1100, 820)
+            shell.setLayout(org.eclipse.swt.layout.GridLayout(1, false))
+            val top = org.eclipse.swt.widgets.Composite(shell, org.eclipse.swt.SWT.NONE)
+            top.layoutData = org.eclipse.swt.layout.GridData(org.eclipse.swt.layout.GridData.FILL_HORIZONTAL)
+            top.layout = org.eclipse.swt.layout.RowLayout()
+            val hint = org.eclipse.swt.widgets.Label(top, org.eclipse.swt.SWT.NONE)
+            hint.text = "  在网页中完成扫码或登录，检测到网盘 Cookie 后自动完成并保存  "
+            val btnOk = org.eclipse.swt.widgets.Button(top, org.eclipse.swt.SWT.PUSH)
+            btnOk.text = "完成授权"
+            val btnExt = org.eclipse.swt.widgets.Button(top, org.eclipse.swt.SWT.PUSH)
+            btnExt.text = "外部浏览器打开"
+            val btnClose = org.eclipse.swt.widgets.Button(top, org.eclipse.swt.SWT.PUSH)
+            btnClose.text = "取消"
+            val browser = org.eclipse.swt.browser.Browser(shell, org.eclipse.swt.SWT.BORDER)
+            browser.layoutData = org.eclipse.swt.layout.GridData(org.eclipse.swt.layout.GridData.FILL_BOTH)
+            runCatching { shell.pack(); shell.setSize(1100, 820) }
+
+            val done = java.util.concurrent.atomic.AtomicBoolean(false)
+            val pan = p.optString("pan", "")
+            val checkUrls = arrayListOf(startUrl)
+            val cu = p.optJSONArray("checkUrls")
+            if (cu != null) for (i in 0 until cu.length()) { val s = cu.optString(i); if (s.isNotBlank() && !checkUrls.contains(s)) checkUrls.add(s) }
+            if (pan == "quark" || pan.isEmpty()) for (u in listOf("https://pan.quark.cn/", "https://uop.quark.cn/", "https://drive.uc.cn/")) if (!checkUrls.contains(u)) checkUrls.add(u)
+            if (pan == "baidu" || pan.isEmpty()) for (u in listOf("https://pan.baidu.com/")) if (!checkUrls.contains(u)) checkUrls.add(u)
+
+            val watchGroups = arrayListOf<Pair<String, List<String>>>()
+            val wArr = p.optJSONArray("watch")
+            if (wArr != null) {
+                for (i in 0 until wArr.length()) {
+                    val wo = wArr.optJSONObject(i) ?: continue
+                    val wu = wo.optString("url").ifEmpty { startUrl }
+                    val ks = arrayListOf<String>()
+                    val ka = wo.optJSONArray("keys")
+                    if (ka != null) for (j in 0 until ka.length()) { val k = ka.optString(j); if (k.isNotBlank()) ks.add(k) }
+                    if (ks.isNotEmpty()) { watchGroups.add(Pair(wu, ks)); if (!checkUrls.contains(wu)) checkUrls.add(wu) }
+                }
+            }
+
+            fun readAllCookies(): String {
+                val map = LinkedHashMap<String, String>()
+                for (u in checkUrls) {
+                    val ck = runCatching { org.eclipse.swt.browser.Browser.getCookie(u, "") }.getOrNull().orEmpty()
+                    for (part in ck.split(";")) { val t = part.trim(); val eq = t.indexOf('='); if (eq > 0) map[t.substring(0, eq).trim()] = t.substring(eq + 1).trim() }
+                }
+                runCatching { browser.evaluate("document.cookie") as? String }.getOrNull().orEmpty().let { ck ->
+                    for (part in ck.split(";")) { val t = part.trim(); val eq = t.indexOf('='); if (eq > 0) map[t.substring(0, eq).trim()] = t.substring(eq + 1).trim() }
+                }
+                return map.entries.joinToString("; ") { it.key + "=" + it.value }
+            }
+            fun isLoggedInCk(ck: String): Boolean {
+                if (ck.length < 10) return false
+                return when (pan) {
+                    "quark", "uc" -> ck.contains("kps=") || ck.contains("__kps=")
+                    "baidu" -> ck.contains("BDUSS=")
+                    "bili" -> ck.contains("SESSDATA=")
+                    "ali" -> ck.contains("cookie_token=") || ck.contains("refresh_token=")
+                    "pan123" -> ck.contains("token=")
+                    else -> false
+                }
+            }
+            fun finish(obj: JSONObject) {
+                if (done.compareAndSet(false, true)) {
+                    result.set(obj)
+                    runCatching { disp.asyncExec { runCatching { shell.dispose() } } }
+                }
+            }
+            val baselineWatch = HashMap<Pair<String, List<String>>, Map<String, String>>()
+            var baselineMain: String? = null
+            var baselineCaptured = false
+            var ticks = 0
+
+            btnOk.addListener(org.eclipse.swt.SWT.Selection) {
+                val ck = readAllCookies()
+                finish(JSONObject().put("ok", true).put("closed", false).put("loggedIn", isLoggedInCk(ck) || ck.length > 10).put("cookie", ck).put("pan", pan))
+            }
+            btnExt.addListener(org.eclipse.swt.SWT.Selection) {
+                runCatching { java.awt.Desktop.getDesktop().browse(java.net.URI(startUrl)) }
+            }
+            btnClose.addListener(org.eclipse.swt.SWT.Selection) { runCatching { shell.dispose() } }
+            shell.addListener(org.eclipse.swt.SWT.Close) { finish(JSONObject().put("ok", true).put("closed", true).put("cookie", result.get()?.optString("cookie").orEmpty())) }
+
+            browser.setUrl(startUrl)
+            shell.open()
+            val deadline = System.currentTimeMillis() + 300_000L
+            while (!shell.isDisposed && !done.get() && System.currentTimeMillis() < deadline) {
+                if (!disp.readAndDispatch()) Thread.sleep(12)
+                ticks++
+                if (ticks % 85 == 0) {
+                    try {
+                        val ckNow = readAllCookies()
+                        if (!baselineCaptured) {
+                            baselineMain = ckNow
+                            for (g in watchGroups) {
+                                val vals = HashMap<String, String>()
+                                val raw = runCatching { org.eclipse.swt.browser.Browser.getCookie(g.first, "") }.getOrNull().orEmpty()
+                                for (part in raw.split(";")) { val t = part.trim(); val eq = t.indexOf('='); if (eq > 0) vals[t.substring(0, eq).trim()] = t.substring(eq + 1).trim() }
+                                baselineWatch[g] = vals
+                            }
+                            baselineCaptured = true
+                        } else {
+                            val watchHit = watchGroups.any { g ->
+                                val cur = HashMap<String, String>()
+                                val raw = runCatching { org.eclipse.swt.browser.Browser.getCookie(g.first, "") }.getOrNull().orEmpty()
+                                for (part in raw.split(";")) { val t = part.trim(); val eq = t.indexOf('='); if (eq > 0) cur[t.substring(0, eq).trim()] = t.substring(eq + 1).trim() }
+                                val ini = baselineWatch[g] ?: emptyMap()
+                                g.second.all { cur[it].orEmpty().isNotEmpty() } && g.second.any { cur[it].orEmpty() != ini[it].orEmpty() }
+                            }
+                            val bm = baselineMain
+                            val panFresh = pan.isNotEmpty() && isLoggedInCk(ckNow) && (bm.isNullOrEmpty() || !isLoggedInCk(bm) || ckNow != bm)
+                            if (watchHit || panFresh) {
+                                hint.text = "  已检测到登录 Cookie，正在保存…  "
+                                finish(JSONObject().put("ok", true).put("closed", false).put("loggedIn", true).put("cookie", ckNow).put("pan", pan))
+                                break
+                            }
+                        }
+                    } catch (_: Throwable) {}
+                }
+            }
+            if (!shell.isDisposed) {
+                val lastCk = runCatching { readAllCookies() }.getOrDefault("")
+                if (result.get() == null && lastCk.length > 10 && (isLoggedInCk(lastCk) || panFreshAny(lastCk))) {
+                    result.set(JSONObject().put("ok", true).put("closed", true).put("loggedIn", true).put("cookie", lastCk).put("pan", pan))
+                }
+                runCatching { shell.dispose() }
+            }
+            runCatching { disp.dispose() }
+            val r = result.get() ?: JSONObject().put("ok", true).put("closed", true)
+            resolve(id, r.toString())
+        } catch (t: Throwable) {
+            runCatching { java.awt.Desktop.getDesktop().browse(java.net.URI(startUrl)) }
+            resolve(id, JSONObject().put("ok", true).put("closed", true).put("external", true).put("fallback", true).toString())
+        }
+    }
+
+    private fun panFreshAny(ck: String): Boolean =
+        ck.contains("kps=") || ck.contains("__kps=") || ck.contains("BDUSS=") || ck.contains("SESSDATA=")
+
+    private fun exchangeServiceTicket(st: String, pan: String): String {
+        val cid = if (pan == "uc") "381" else "532"
+        val referer = if (pan == "uc") "https://drive.uc.cn/" else "https://pan.quark.cn/"
+        val cookies = LinkedHashMap<String, String>()
+        val client = okhttp3.OkHttpClient.Builder()
+            .connectTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
+            .followRedirects(true)
+            .cookieJar(object : okhttp3.CookieJar {
+                override fun loadForRequest(url: okhttp3.HttpUrl): List<okhttp3.Cookie> = emptyList()
+                override fun saveFromResponse(url: okhttp3.HttpUrl, cs: List<okhttp3.Cookie>) {
+                    for (c in cs) cookies[c.name] = c.value
+                }
+            })
+            .build()
+        runCatching {
+            client.newCall(okhttp3.Request.Builder()
+                .url("https://uop.quark.cn/cas/ajax/loginByServiceTicket?client_id=$cid&service_ticket=" + java.net.URLEncoder.encode(st, "UTF-8") + "&uc_param_str=")
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+                .header("Referer", referer).get().build()).execute().use { it.body?.string() }
+        }
+        runCatching {
+            client.newCall(okhttp3.Request.Builder().url(referer)
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+                .get().build()).execute().use { it.body?.string() }
+        }
+        return cookies.entries.joinToString("; ") { it.key + "=" + it.value }
     }
 }

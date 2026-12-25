@@ -100,6 +100,16 @@ class Store(val dir: File) {
         }
     }
 
+    /** Atomically read-modify-write several settings keys (used by remote theme switching). */
+    fun updateSettings(block: (JSONObject) -> Unit): JSONObject {
+        synchronized(lock) {
+            val s = settings()
+            block(s)
+            saveObj("settings.json", s)
+            return s
+        }
+    }
+
     // ---- progress ----
     fun progressGet(key: String): JSONObject? {
         val p = obj("progress.json")

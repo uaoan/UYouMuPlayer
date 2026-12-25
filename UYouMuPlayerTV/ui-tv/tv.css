@@ -687,7 +687,7 @@ body.tv-ui #overlay-root .sheet-mask {
 body.tv-ui #overlay-root .sheet-mask.open, body.tv-ui #overlay-root .sheet-mask.show { opacity: 1; }
 body.tv-ui #overlay-root .sheet {
   position: fixed !important; left: 50% !important; top: 50% !important; right: auto !important; bottom: auto !important;
-  z-index: 320 !important;
+  z-index: 12100; /* dynamic z-index set by sheet() */
   width: min(64vw, 82rem) !important; max-width: 92vw !important;
   max-height: 80vh !important; min-height: 0 !important;
   display: flex !important; flex-direction: column !important;
@@ -1525,3 +1525,264 @@ body.tv-ui.light .tv-search-page .card-title { color: #1c2a42 !important; }
 body.tv-ui.light .tv-search-page .card.tv-focus .card-title { color: #0a1222 !important; }
 body.tv-ui.light .tv-search-page .card-cover { box-shadow: 0 0.5rem 1.1rem rgba(40, 60, 110, 0.2), inset 0 0 0 0.05rem rgba(255, 255, 255, 0.65); }
 
+
+
+/* ================= TV Custom Redesigned Tabs / Filter Chips / Category Labels ================= */
+:root {
+  --tv-tab-bg: rgba(30, 33, 46, 0.82);
+  --tv-tab-active: linear-gradient(135deg, #FB7299 0%, #FF8FB0 100%);
+}
+/* Unified pill shell for all tab bars and chip groups */
+.tabs, .catalog-nav, .discover-main-tabs, .discover-subtabs, .search-scope-tabs, .line-chips, .library-date-tabs, .range-tabs, .source-view-tabs, .category-type-tabs {
+  border-radius: 16px !important;
+  padding: 6px !important;
+  gap: 8px !important;
+  background: rgba(22, 24, 34, 0.72) !important;
+  border: 1px solid rgba(255, 255, 255, 0.07) !important;
+  box-shadow: 0 8px 22px rgba(0,0,0,0.22) !important;
+  box-sizing: border-box !important;
+}
+/* Base tab & chip look */
+.tabs > .tab, .tab, .chip, .scope-tab, .discover-main-tab, .discover-subtab,
+.catalog-filter-options > .chip, .category-filter .chip, .line-chips > button, .range-tabs > button {
+  border-radius: 12px !important;
+  background: rgba(255, 255, 255, 0.06) !important;
+  border: 1.5px solid rgba(255, 255, 255, 0.08) !important;
+  color: rgba(238, 240, 248, 0.88) !important;
+  padding: 10px 20px !important;
+  font-size: 17px !important;
+  font-weight: 650 !important;
+  line-height: 1.25 !important;
+  box-shadow: none !important;
+  outline: none !important;
+  transition: background .18s ease, transform .18s ease, box-shadow .18s ease, border-color .18s ease, color .18s ease !important;
+}
+.tabs > .tab.active, .tab.active, .chip.active, .scope-tab.active,
+.discover-main-tab.active, .discover-subtab.active,
+.catalog-filter-options > .chip.active, .category-filter .chip.active, .line-chips > button.active, .range-tabs > button.active {
+  background: linear-gradient(135deg, #FB7299 0%, #FF8FB0 100%) !important;
+  color: #FFFFFF !important;
+  border-color: rgba(255, 255, 255, 0.5) !important;
+  box-shadow: 0 6px 18px rgba(251, 114, 153, 0.36) !important;
+  font-weight: 800 !important;
+}
+.tabs > .tab.active::after, .tab.active::after, .discover-subtab.active::after, .discover-main-tab.active::after { display: none !important; }
+/* TV remote focus halo */
+.tabs > .tab:focus, .tab:focus, .chip:focus, .scope-tab:focus, .discover-main-tab:focus, .discover-subtab:focus,
+.tabs > .tab.focus, .tab.focus, .chip.focus, .scope-tab.focus, .focused.tab, .focused.chip,
+button.is-focus, .focus-visible-pill {
+  background: rgba(251, 114, 153, 0.24) !important;
+  border-color: #FB7299 !important;
+  color: #FFFFFF !important;
+  box-shadow: 0 0 0 4px rgba(251, 114, 153, 0.35), 0 10px 24px rgba(0,0,0,0.42) !important;
+  transform: scale(1.07) !important;
+  z-index: 5 !important;
+  position: relative !important;
+}
+.chip.active:focus, .tab.active:focus, .chip.active.focus, .tab.active.focus, .chip.focus.active {
+  background: linear-gradient(135deg, #FB7299 0%, #FF8FB0 100%) !important;
+  color: #FFFFFF !important;
+  transform: scale(1.09) !important;
+}
+/* Category filter rows and chips in TV category pages */
+.catalog-filter-row, .category-filter-row {
+  border-radius: 14px !important;
+  padding: 10px 14px !important;
+  background: rgba(255, 255, 255, 0.03) !important;
+  border: 1px solid rgba(255, 255, 255, 0.06) !important;
+  margin: 6px 0 !important;
+}
+.catalog-filter-label, .category-filter-row > strong { color: #FFB3CA !important; font-weight: 800 !important; }
+.catalog-filter-options .chip, .category-filter .chip, .chips .chip { font-size: 16px !important; padding: 9px 18px !important; }
+/* Live channel group / category labels */
+.live-toolbar .chip, .live-toolbar button, .live-cat, .live-group-item, .live-side-item,
+.live-source-option, .scope-menu-option, .app-menu-option {
+  border-radius: 12px !important;
+  border: 1.5px solid rgba(255,255,255,0.08) !important;
+  transition: transform .16s ease, background .16s ease, border-color .16s ease !important;
+}
+.live-source-option.active, .live-cat.active, .live-group-item.active { background: linear-gradient(135deg, #FB7299 0%, #FF8FB0 100%) !important; color: #fff !important; border-color: transparent !important; }
+.live-cat:focus, .live-group-item:focus, .live-side-item:focus, .live-source-option:focus {
+  border-color: #FB7299 !important;
+  box-shadow: 0 0 0 4px rgba(251, 114, 153, 0.35) !important;
+  transform: scale(1.06) !important;
+}
+/* Pan login modal polish on TV */
+.pa2-webauth-top { background: linear-gradient(135deg, #FB7299 0%, #F8578B 100%) !important; border-radius: 12px !important; color: #fff !important; border: none !important; }
+.pa2-tab { border-radius: 10px !important; }
+.pa2-tab.active { background: rgba(251,114,153,0.2) !important; color: #FB7299 !important; }
+
+/* Round5 QR sizing and custom tab override */
+.pa2-qr-img{width:236px !important;height:236px !important;max-width:100% !important;object-fit:contain;border-radius:14px;background:#fff;padding:8px;box-sizing:border-box;display:block;margin:0 auto}
+.tab.active, .chip.active, .scope-tab.active, .discover-main-tab.active, .discover-subtab.active,
+.category-filter .chip.active, .catalog-filter-options > .chip.active, .live-cat.active, .live-cat.chip.active,
+.category-filter-row .chip.active, .filter-row .chip.active, .filter-item.active {
+  background: linear-gradient(135deg, #FB7299 0%, #FF8FB0 100%) !important;
+  background-image: linear-gradient(135deg, #FB7299 0%, #FF8FB0 100%) !important;
+  color: #fff !important;
+  border-color: transparent !important;
+  border-radius: 12px !important;
+  box-shadow: 0 4px 14px rgba(251,114,153,0.35) !important;
+}
+.tab, .chip, .scope-tab, .discover-main-tab, .discover-subtab, .category-filter .chip, .category-filter-row .chip {
+  border-radius: 12px !important;
+}
+
+/* Round5 TV all custom tabs - high specificity override over body.tv-ui legacy blue */
+body.tv-ui .tabs .tab, body.tv-ui .chip, body.tv-ui .scope-tab, body.tv-ui .discover-main-tab,
+body.tv-ui .discover-subtab, body.tv-ui .category-filter .chip, body.tv-ui .catalog-filter-options > .chip,
+body.tv-ui .category-filter-row .chip, body.tv-ui .line-chips > button, body.tv-ui .range-tabs > button,
+body.tv-ui .ep-btn, body.tv-ui .library-node, body.tv-ui .ps-chip, body.tv-ui .ps-option {
+  background: rgba(255,255,255,0.07) !important;
+  background-image: none !important;
+  color: rgba(255,255,255,0.85) !important;
+  border: 1px solid rgba(255,255,255,0.14) !important;
+  border-radius: 999px !important;
+  box-shadow: none !important;
+  padding: 0.55rem 1.35rem !important;
+  font-weight: 600 !important;
+}
+body.tv-ui .tab.active, body.tv-ui .chip.active, body.tv-ui .scope-tab.active,
+body.tv-ui .discover-main-tab.active, body.tv-ui .discover-subtab.active,
+body.tv-ui .category-filter .chip.active, body.tv-ui .catalog-filter-options > .chip.active,
+body.tv-ui .category-filter-row .chip.active, body.tv-ui .line-chips > button.active,
+body.tv-ui .range-tabs > button.active, body.tv-ui .ep-btn.active,
+body.tv-ui .library-node.active, body.tv-ui .ps-chip.active, body.tv-ui .ps-option.active {
+  background: linear-gradient(135deg, #FF6B9D 0%, #9D6BFF 100%) !important;
+  background-image: linear-gradient(135deg, #FF6B9D 0%, #9D6BFF 100%) !important;
+  color: #fff !important;
+  border-color: transparent !important;
+  border-radius: 999px !important;
+  font-weight: 800 !important;
+  box-shadow: 0 6px 20px rgba(255,107,157,0.36) !important;
+}
+
+
+/* Round6 TV QR Clarity & Flat Modern Tabs */
+body.tv-ui.remote-open #app { filter: brightness(0.72) !important; }
+body.tv-ui.light.remote-open #app { filter: brightness(0.9) !important; }
+body.tv-ui .remote-mask,
+body.tv-ui #overlay-root .sheet-mask,
+body.tv-ui #overlay-root .sheet,
+body.tv-ui .dialog-mask,
+body.tv-ui .dialog {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+body.tv-ui #overlay-root .sheet {
+  background: #1b2233 !important;
+  border: 0.08rem solid rgba(255, 255, 255, 0.14) !important;
+  border-radius: 1.4rem !important;
+  transform: translate(-50%, -50%) !important;
+  box-shadow: 0 2rem 5rem rgba(0, 0, 0, 0.6) !important;
+}
+body.tv-ui #overlay-root .sheet:not(.open) { opacity: 0 !important; }
+body.tv-ui #overlay-root .sheet .sheet-body { background: transparent !important; }
+body.tv-ui .sheet .pa2-qr-card, body.tv-ui .sheet .pa2-qr-wrap, body.tv-ui .sheet .pa2-qr-stage,
+body.tv-ui .sheet [data-f="qrimg"] { background: #ffffff !important; }
+body.tv-ui .sheet .pa2-qr-box { background: #fff !important; border-radius: 1rem !important; padding: 0.7rem !important; }
+body.tv-ui .pa2-qr-img, body.tv-ui .sheet img {
+  -webkit-backdrop-filter: none !important; backdrop-filter: none !important;
+  filter: none !important;
+}
+body.tv-ui .pa2-qr-img {
+  image-rendering: pixelated !important;
+  image-rendering: crisp-edges !important;
+  width: 24rem !important; height: 24rem !important;
+  border-radius: 0.8rem !important;
+  transform: none !important;
+  box-shadow: none !important;
+}
+body.tv-ui .sheet { z-index: 12100; }
+
+/* Flatter, squarer tab pills */
+body.tv-ui .tab, body.tv-ui .chip, body.tv-ui .scope-tab, body.tv-ui .discover-main-tab, body.tv-ui .discover-subtab,
+body.tv-ui .category-filter .chip, body.tv-ui .catalog-filter-options > .chip, body.tv-ui .live-cat, body.tv-ui .live-cat.chip,
+body.tv-ui .category-filter-row .chip, body.tv-ui .filter-row .chip, body.tv-ui .ep-btn, body.tv-ui .ps-chip,
+body.tv-ui .pa2-tab, body.tv-ui .library-node {
+  border-radius: 0.72rem !important;
+  padding: 0.42rem 1.05rem !important;
+  min-height: 2.35rem !important;
+  height: auto !important;
+  font-size: 0.95rem !important;
+  font-weight: 650 !important;
+  line-height: 1.25 !important;
+  letter-spacing: 0.02em !important;
+  background: rgba(255, 255, 255, 0.075) !important;
+  background-image: none !important;
+  border: 0.08rem solid rgba(255, 255, 255, 0.1) !important;
+  color: rgba(240, 244, 252, 0.86) !important;
+  box-shadow: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  transform: none !important;
+}
+body.tv-ui .tab.active, body.tv-ui .chip.active, body.tv-ui .scope-tab.active, body.tv-ui .discover-main-tab.active,
+body.tv-ui .discover-subtab.active, body.tv-ui .category-filter .chip.active, body.tv-ui .catalog-filter-options > .chip.active,
+body.tv-ui .live-cat.active, body.tv-ui .live-cat.chip.active, body.tv-ui .category-filter-row .chip.active,
+body.tv-ui .filter-row .chip.active, body.tv-ui .filter-item.active, body.tv-ui .ep-btn.active, body.tv-ui .ps-chip.active,
+body.tv-ui .pa2-tab.active, body.tv-ui .chip[aria-selected="true"], body.tv-ui .tab[aria-selected="true"] {
+  background: linear-gradient(135deg, #FB7299 0%, #F8578B 100%) !important;
+  background-image: linear-gradient(135deg, #FB7299 0%, #F8578B 100%) !important;
+  color: #ffffff !important;
+  border-color: rgba(255, 255, 255, 0.32) !important;
+  box-shadow: 0 0.4rem 1.2rem rgba(251, 114, 153, 0.3) !important;
+}
+body.tv-ui .tab:focus, body.tv-ui .chip:focus, body.tv-ui .scope-tab:focus, body.tv-ui .discover-main-tab:focus,
+body.tv-ui .discover-subtab:focus, body.tv-ui .ep-btn:focus, body.tv-ui .ps-chip:focus, body.tv-ui .pa2-tab:focus,
+body.tv-ui button:focus, body.tv-ui .btn:focus, body.tv-ui .icon-btn:focus {
+  outline: 0.14rem solid #FF8FB0 !important;
+  outline-offset: 0.14rem !important;
+  box-shadow: 0 0 0 0.24rem rgba(251, 114, 153, 0.22) !important;
+  transform: none !important;
+}
+body.tv-ui .card:focus, body.tv-ui .drama-card:focus {
+  outline: 0.14rem solid #FB7299 !important;
+  outline-offset: 0.12rem !important;
+  box-shadow: 0 0 0 0.28rem rgba(251, 114, 153, 0.2) !important;
+}
+body.tv-ui .sheet-title .icon-btn:focus { background: rgba(251, 114, 153, 0.22) !important; }
+
+/* Round6 TV Force Flat Tabs & High Z-Index Sheet (specificity-safe) */
+body.tv-ui #overlay-root > .sheet { z-index: 12100 !important; }
+body.tv-ui #overlay-root > .sheet-mask { z-index: 12100 !important; }
+body.tv-ui #app .tab, body.tv-ui #app .chip, body.tv-ui #app .scope-tab, body.tv-ui #app .discover-main-tab,
+body.tv-ui #app .discover-subtab, body.tv-ui #app .category-filter .chip, body.tv-ui #app .catalog-filter-options > .chip,
+body.tv-ui #app .live-cat, body.tv-ui #app .live-cat.chip, body.tv-ui #app .category-filter-row .chip,
+body.tv-ui #app .filter-row .chip, body.tv-ui #app .ep-btn, body.tv-ui #app .ps-chip, body.tv-ui #app .pa2-tab,
+body.tv-ui #app .line-chips > button, body.tv-ui #app .range-tabs > button, body.tv-ui #app .library-node,
+body.tv-ui .tab, body.tv-ui .chip, body.tv-ui .scope-tab, body.tv-ui .discover-main-tab, body.tv-ui .discover-subtab {
+  border-radius: 0.62rem !important;
+  padding: 0.38rem 1rem !important;
+  min-height: 2.2rem !important;
+  height: auto !important;
+  background: rgba(255, 255, 255, 0.07) !important;
+  background-image: none !important;
+  border: 0.08rem solid rgba(255, 255, 255, 0.12) !important;
+  color: rgba(240, 244, 252, 0.88) !important;
+  box-shadow: none !important;
+  transform: none !important;
+  font-weight: 650 !important;
+}
+body.tv-ui #app .tab.active, body.tv-ui #app .chip.active, body.tv-ui #app .scope-tab.active,
+body.tv-ui #app .discover-main-tab.active, body.tv-ui #app .discover-subtab.active,
+body.tv-ui #app .category-filter .chip.active, body.tv-ui #app .live-cat.active, body.tv-ui #app .ep-btn.active,
+body.tv-ui #app .ps-chip.active, body.tv-ui #app .pa2-tab.active, body.tv-ui #app .chip[aria-selected="true"],
+body.tv-ui #app .tab[aria-selected="true"], body.tv-ui #app .line-chips > button.active,
+body.tv-ui .tab.active, body.tv-ui .chip.active, body.tv-ui .scope-tab.active, body.tv-ui .discover-main-tab.active,
+body.tv-ui .discover-subtab.active, body.tv-ui .pa2-tab.active {
+  border-radius: 0.62rem !important;
+  background: linear-gradient(135deg, #FB7299 0%, #F8578B 100%) !important;
+  background-image: linear-gradient(135deg, #FB7299 0%, #F8578B 100%) !important;
+  color: #ffffff !important;
+  border-color: rgba(255, 255, 255, 0.35) !important;
+  box-shadow: 0 0.35rem 1rem rgba(251, 114, 153, 0.28) !important;
+}
+body.tv-ui #app button:focus, body.tv-ui #app .btn:focus, body.tv-ui #app .icon-btn:focus,
+body.tv-ui #app .tab:focus, body.tv-ui #app .chip:focus {
+  outline: 0.13rem solid #FF8FB0 !important;
+  outline-offset: 0.12rem !important;
+  box-shadow: 0 0 0 0.22rem rgba(251, 114, 153, 0.24) !important;
+  border-radius: 0.62rem !important;
+  transform: none !important;
+}

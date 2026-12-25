@@ -1,26 +1,27 @@
 package android.content;
-
 import java.util.Map;
-
-/** 最小 SharedPreferences 桩。 */
-public class SharedPreferences {
-    public String getString(String key, String defValue) { return defValue; }
-    public boolean getBoolean(String key, boolean defValue) { return defValue; }
-    public int getInt(String key, int defValue) { return defValue; }
-    public long getLong(String key, long defValue) { return defValue; }
-    public float getFloat(String key, float defValue) { return defValue; }
-    public Map<String, ?> getAll() { return java.util.Collections.emptyMap(); }
-    public boolean contains(String key) { return false; }
-    public Editor edit() { return new Editor(); }
-    public static class Editor {
-        public Editor putString(String k, String v) { return this; }
-        public Editor putBoolean(String k, boolean v) { return this; }
-        public Editor putInt(String k, int v) { return this; }
-        public Editor putLong(String k, long v) { return this; }
-        public Editor putFloat(String k, float v) { return this; }
-        public Editor remove(String k) { return this; }
-        public Editor clear() { return this; }
-        public void apply() {}
-        public boolean commit() { return true; }
+import java.util.Set;
+public interface SharedPreferences {
+    Map<String, ?> getAll();
+    String getString(String key, String defValue);
+    Set<String> getStringSet(String key, Set<String> defValues);
+    int getInt(String key, int defValue);
+    long getLong(String key, long defValue);
+    float getFloat(String key, float defValue);
+    boolean getBoolean(String key, boolean defValue);
+    boolean contains(String key);
+    Editor edit();
+    interface OnSharedPreferenceChangeListener { void onSharedPreferenceChanged(SharedPreferences sharedPreferences, String key); }
+    interface Editor {
+        Editor putString(String key, String value);
+        Editor putStringSet(String key, Set<String> values);
+        Editor putInt(String key, int value);
+        Editor putLong(String key, long value);
+        Editor putFloat(String key, float value);
+        Editor putBoolean(String key, boolean value);
+        Editor remove(String key);
+        Editor clear();
+        boolean commit();
+        void apply();
     }
 }

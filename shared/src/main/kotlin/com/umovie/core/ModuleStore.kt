@@ -3,7 +3,6 @@ package com.umovie.core
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.util.Base64
 import java.util.zip.ZipInputStream
 
 class ModuleStore(private val store: Store,
@@ -91,7 +90,7 @@ class ModuleStore(private val store: Store,
         return out
     }
 
-    fun install(manifest: JSONObject, mainJs: String): JSONObject {
+    fun install(manifest: JSONObject, mainJs: String, extraFiles: Map<String, ByteArray> = emptyMap()): JSONObject {
         val id = manifest.optString("id").trim()
         require(validId(id)) { "模块 id 无效（小写字母/数字/_/-，≤64 字符，不允许系统保留名称）" }
         if (manifest.optInt("api", 1) != 1) throw IllegalArgumentException("仅支持 api 1 的模块")
@@ -104,11 +103,19 @@ class ModuleStore(private val store: Store,
         if (mainJs.isBlank()) throw IllegalArgumentException("main.js 为空")
         synchronized(lock) {
             val dir = File(modulesDir, id)
-            val stage = java.nio.file.Files.createTempDirectory(modulesDir.toPath(), ".install-").toFile()
+            val stage = Compat.createTempDir(modulesDir, ".install-")
             val backup = File(modulesDir, ".backup-$id")
             try {
                 File(stage, "manifest.json").writeText(manifest.toString(2), Charsets.UTF_8)
                 File(stage, "main.js").writeText(mainJs, Charsets.UTF_8)
+                for ((rawRel, data) in extraFiles) {
+                    val rel = rawRel.replace('\\', '/').removePrefix("/").removePrefix("./")
+                    if (!rel.startsWith("bridge/") || rel.contains("..") || rel.contains(":")) continue
+                    if (data.size > 64 * 1024 * 1024) continue
+                    val dest = File(stage, rel)
+                    dest.parentFile?.mkdirs()
+                    dest.writeBytes(data)
+                }
                 File(stage, ".revision").writeText(java.util.UUID.randomUUID().toString())
                 if (backup.exists()) backup.deleteRecursively()
                 if (dir.exists() && !dir.renameTo(backup)) error("无法备份旧版本")
@@ -129,34 +136,56 @@ class ModuleStore(private val store: Store,
     }
 
     fun installZip(bytes: ByteArray): JSONObject {
-        if (bytes.size > 8 * 1024 * 1024) throw IllegalArgumentException("模块包超过 8MB")
+        if (bytes.size > 96 * 1024 * 1024) throw IllegalArgumentException("插件包超过 96MB 安全限制")
         var manifestText: String? = null
         var mainText: String? = null
-        var total = 0
+        var total = 0L
+        val extras = HashMap<String, ByteArray>()
         ZipInputStream(bytes.inputStream()).use { zis ->
             while (true) {
                 val entry = zis.nextEntry ?: break
-                if (entry.isDirectory) continue
-                val name = entry.name.substringAfterLast('/')
+                if (entry.isDirectory) { zis.closeEntry(); continue }
+                val norm = entry.name.replace('\\', '/').removePrefix("/").removePrefix("./")
+                val isRootManifest = norm == "manifest.json"
+                val isRootMain = norm == "main.js"
+                val isBridge = norm.startsWith("bridge/") && !norm.contains("..") && !norm.contains(":") && norm.length <= 500
+                if (!isRootManifest && !isRootMain && !isBridge) { zis.closeEntry(); continue }
                 val output = java.io.ByteArrayOutputStream()
-                val buf = ByteArray(8192)
+                val buf = ByteArray(32768)
                 while (true) {
                     val n = zis.read(buf)
                     if (n < 0) break
                     total += n
-                    require(total <= 16 * 1024 * 1024) { "解压后超过 16MB" }
+                    require(total <= 260L * 1024 * 1024) { "插件解压后总大小超过安全限制" }
                     output.write(buf, 0, n)
                 }
                 val data = output.toByteArray()
-                when (name) {
-                    "manifest.json" -> if (manifestText == null) manifestText = String(data, Charsets.UTF_8)
-                    "main.js" -> if (mainText == null) mainText = String(data, Charsets.UTF_8)
+                when {
+                    isRootManifest -> if (manifestText == null) manifestText = String(data, Charsets.UTF_8)
+                    isRootMain -> if (mainText == null) mainText = String(data, Charsets.UTF_8)
+                    isBridge -> extras[norm] = data
                 }
+                zis.closeEntry()
             }
         }
         val mf = manifestText ?: throw IllegalArgumentException("zip 中没有 manifest.json")
         val mj = mainText ?: throw IllegalArgumentException("zip 中没有 main.js")
-        return install(JSONObject(mf), mj)
+        return install(JSONObject(mf), mj, extras)
+    }
+
+    /** Read manifest.json from a zip without installing it. */
+    fun peekManifest(bytes: ByteArray): JSONObject? {
+        ZipInputStream(bytes.inputStream()).use { zis ->
+            while (true) {
+                val entry = zis.nextEntry ?: break
+                val norm = entry.name.replace('\\', '/').removePrefix("/").removePrefix("./")
+                if (!entry.isDirectory && norm == "manifest.json") {
+                    return runCatching { JSONObject(zis.readBytes().toString(Charsets.UTF_8)) }.getOrNull()
+                }
+                zis.closeEntry()
+            }
+        }
+        return null
     }
 
     data class ExportBundle(val bytes: ByteArray, val fileName: String)

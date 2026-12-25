@@ -134,7 +134,52 @@ function tbHexToBytes(hex) {
 function tbBytesHead(bytes, n) { var s = ""; for (var i = 0; i < Math.min(bytes.length, n || 400); i++) s += String.fromCharCode(bytes[i]); return s; }
 function tbUtf8DecodeBytes(bytes) { try { var s = tbBytesHead(bytes, bytes.length); return decodeURIComponent(escape(s)); } catch (_) { return ""; } }
 /* Decode a TVBOX config body: plain JSON / JSONC / JSONP / hex-wrapped JSON, with descriptive errors for pages, images and encrypted configs. */
-function tbDecodeConfigText(text) {
+function tbTrimJs(s) { return String(s || "").replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, ""); }
+function tbPadKey16(s) { var k = tbTrimJs(s); if (k.length > 16) return k.slice(0, 16); while (k.length < 16) k += "0"; return k; }
+async function tbDecodeCipherWebCrypto(text) {
+  var compact = String(text || "").replace(/\s+/g, "");
+  if (compact.slice(0, 4) !== "2423" || compact.length <= 26) return null;
+  var dataMark = compact.indexOf("2324");
+  if (dataMark < 0) return null;
+  var dataHex = compact.slice(dataMark + 4, compact.length - 26);
+  var fullBytes = tbHexToBytes(compact);
+  var cipherBytes = tbHexToBytes(dataHex);
+  if (!fullBytes || !cipherBytes || !fullBytes.length || !cipherBytes.length) return null;
+  var raw = ""; for (var i = 0; i < fullBytes.length; i++) raw += String.fromCharCode(fullBytes[i]);
+  var keyStart = raw.indexOf("$#"), keyEnd = raw.indexOf("#$");
+  if (keyStart < 0 || keyEnd <= keyStart) return null;
+  var keyStr = tbPadKey16(raw.slice(keyStart + 2, keyEnd));
+  var ivStr = tbPadKey16(raw.slice(raw.length - 13));
+  if (!crypto || !crypto.subtle) return null;
+  var enc = new TextEncoder();
+  var key = await crypto.subtle.importKey("raw", enc.encode(keyStr), { name: "AES-CBC" }, false, ["decrypt"]);
+  var plainBuf = await crypto.subtle.decrypt({ name: "AES-CBC", iv: enc.encode(ivStr) }, key, new Uint8Array(cipherBytes));
+  var decoded = new TextDecoder("utf-8").decode(plainBuf);
+  return tbParseLooseJson(decoded);
+}
+async function tbDecodePackedWeb(text) {
+  var m = /[A-Za-z0-9]{8}\*\*/.exec(String(text || ""));
+  if (!m) return null;
+  var b64 = String(text).slice(m.index + m[0].length).replace(/\s+/g, "");
+  var bin = atob(b64), bytes = new Uint8Array(bin.length);
+  for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  var decoded = new TextDecoder("utf-8").decode(bytes);
+  if (!/^\s*[\[{]/.test(decoded)) return null;
+  return tbParseLooseJson(decoded);
+}
+async function tbDecodeConfigText(raw) {
+  var t = String(raw == null ? "" : raw).replace(/^\uFEFF/, "").trim();
+  if (!t) throw Error("配置内容为空");
+  try {
+    var nat = await __tvboxNativeCall("tvbox.decodeConfig", { text: t });
+    if (nat && nat.text && String(nat.text).trim() !== t) return tbParseLooseJson(String(nat.text));
+  } catch (ne) {}
+  try { var cw = await tbDecodeCipherWebCrypto(t); if (cw) return cw; } catch (ce) {}
+  try { var pw = await tbDecodePackedWeb(t); if (pw) return pw; } catch (pe) {}
+  if (/^2423/i.test(t.replace(/\s+/g, ""))) throw Error("影视仓密文配置解密失败");
+  return tbDecodeConfigTextLegacy(t);
+}
+function tbDecodeConfigTextLegacy(text) {
   var t = String(text == null ? "" : text).replace(/^\uFEFF/, "").trim();
   if (!t) throw Error("配置内容为空");
   if (/^<(!doctype|html|head|body|\?xml|script)/i.test(t)) throw Error("该链接返回的是网页而不是影视仓配置（链接可能已失效或已改版）");
@@ -198,9 +243,7 @@ function tbLinkIdOfSourceId(id) {
 }
 var TvBoxStore = {
   data: null,
-  load: function () {
-    if (this.data) return this.data;
-    var d = Settings.get("tvboxV1", null);
+  _norm: function (d) {
     if (!d || typeof d !== "object") d = {};
     if (!Array.isArray(d.customLinks)) d.customLinks = [];
     if (!Array.isArray(d.enabled)) d.enabled = [];
@@ -210,8 +253,61 @@ var TvBoxStore = {
     if (!d.linkNames || typeof d.linkNames !== "object") d.linkNames = {};
     if (!d.siteOverrides || typeof d.siteOverrides !== "object") d.siteOverrides = {};
     if (!d.linkSitesCache || typeof d.linkSitesCache !== "object") d.linkSitesCache = {};
+    return d;
+  },
+  _linkKey: function (l) { return String(l && (l.id || l.url) || ""); },
+  _mergeLinks: function (a, b) {
+    var out = [], seen = {}, seenUrl = {};
+    (a || []).concat(b || []).forEach(function (l) {
+      if (!l || typeof l !== "object" || !l.id) return;
+      var k = String(l.id), u = String(l.url || "").trim();
+      if (seen[k] || (u && seenUrl[u])) return;
+      seen[k] = true; if (u) seenUrl[u] = true;
+      out.push(l);
+    });
+    return out;
+  },
+  _readBackupLinks: function () {
+    var list = [];
+    try { var ls = JSON.parse(localStorage.getItem("tvboxLinksBackupV2") || "null"); if (Array.isArray(ls)) list = list.concat(ls); } catch (_) {}
+    try { var sk = Settings.get("tvboxLinksBackupV2", null); if (Array.isArray(sk)) list = list.concat(sk); } catch (_) {}
+    return list;
+  },
+  _writeBackupLinks: function () {
+    try {
+      var slim = (this.data.customLinks || []).map(function (l) {
+        var o = {}; for (var k in l) if (Object.prototype.hasOwnProperty.call(l, k) && k !== "cache" && k !== "sitesCache" && typeof l[k] !== "object") o[k] = l[k];
+        return o;
+      });
+      localStorage.setItem("tvboxLinksBackupV2", JSON.stringify(slim));
+      Settings.data["tvboxLinksBackupV2"] = slim;
+      Settings.set("tvboxLinksBackupV2", slim);
+    } catch (_) {}
+  },
+  load: function () {
+    var sv = (Settings.data && Settings.data.tvboxV1 && typeof Settings.data.tvboxV1 === "object") ? Settings.data.tvboxV1 : null;
+    if (this.data) {
+      if (sv && sv !== this.data) {
+        var self = this;
+        var merged = this._norm(Object.assign({}, sv, this.data));
+        merged.customLinks = this._mergeLinks(sv.customLinks, this.data.customLinks);
+        var en = {}; (sv.enabled || []).concat(this.data.enabled || []).forEach(function (x) { if (x) en[x] = true; });
+        merged.enabled = Object.keys(en);
+        ["localConfigs","siteInfo","displayNames","linkNames","siteOverrides","linkSitesCache"].forEach(function (k) {
+          merged[k] = Object.assign({}, sv[k] || {}, self.data[k] || {});
+        });
+        this.data = merged;
+      }
+      if (!this.data.customLinks.length) {
+        var bak = this._mergeLinks([], this._readBackupLinks());
+        if (bak.length) { this.data.customLinks = bak; try { this.save(); } catch (_) {} }
+      }
+      if (Settings.data) Settings.data["tvboxV1"] = this.data;
+      return this.data;
+    }
+    var raw = sv || Settings.get("tvboxV1", null);
+    var d = this._norm(raw && typeof raw === "object" ? JSON.parse(JSON.stringify(raw)) : null);
     var dirty = false;
-    /* 旧版本会缓存内置影视仓索引；升级后移除这些内置链接，只保留用户手动添加的源。 */
     if (d.indexCache) {
       var legacyBuilt = {};
       (Array.isArray(d.indexCache.links) ? d.indexCache.links : []).forEach(function (l) { if (l && l.id) legacyBuilt[l.id] = true; });
@@ -224,11 +320,22 @@ var TvBoxStore = {
       d.indexCache = null;
       dirty = true;
     }
+    if (!d.customLinks.length) {
+      var bak2 = this._mergeLinks([], this._readBackupLinks());
+      if (bak2.length) { d.customLinks = bak2; dirty = true; }
+    }
     this.data = d;
-    if (dirty) { try { Settings.set("tvboxV1", d); } catch (_) {} }
+    if (Settings.data) Settings.data["tvboxV1"] = this.data;
+    if (dirty) { try { this.save(); } catch (_) {} }
     return d;
   },
-  save: function () { try { Settings.set("tvboxV1", this.data); } catch (_) {} }
+  save: function () {
+    if (!this.data) return;
+    this._norm(this.data);
+    if (Settings.data) Settings.data["tvboxV1"] = this.data;
+    try { Settings.set("tvboxV1", this.data); } catch (_) {}
+    this._writeBackupLinks();
+  }
 };
 
 /* ================= store / source ids ================= */
@@ -252,7 +359,7 @@ var TvBox = {
   prepareSource: async function (id) {
     var p = this.parseSourceId(id);
     if (!p || p.link || !(p.idx >= 0)) return null;
-    return await this.resolveSite(p.linkId, p.idx, true, true);
+    return await this.resolveSite(p.linkId, p.idx, false, false);
   },
   findLink: function (linkId) {
     var d = TvBoxStore.load();
@@ -273,13 +380,24 @@ var TvBox = {
   },
   cacheLinkSites: function (linkId, sites) {
     var d = TvBoxStore.load();
-    d.linkSitesCache[linkId] = { time: Date.now(), v: 2, sites: sites.map(function (s) { return { idx: s.idx, name: s.name, kind: s.kind }; }) };
+    d.linkSitesCache[linkId] = { time: Date.now(), v: 3, sites: sites.map(tbSiteCacheEntry) };
     TvBoxStore.save();
+  },
+  siteFlagsSync: function (linkId, idx) {
+    var cached = this.linkSitesSync(linkId), hit = null;
+    for (var i = 0; i < cached.length; i++) if (Number(cached[i].idx) === Number(idx)) { hit = cached[i]; break; }
+    hit = hit || {};
+    return {
+      indexs: Number(hit.indexs || 0) || 0,
+      searchable: !(hit.searchable === false || hit.searchable === 0 || hit.searchable === "0"),
+      quickSearch: !(hit.quickSearch === false || hit.quickSearch === 0 || hit.quickSearch === "0"),
+      changeable: !(hit.changeable === false || hit.changeable === 0 || hit.changeable === "0")
+    };
   },
 
   /* ---------- 影视仓链接索引 ---------- */
-  parseIndexText: function (text, baseUrl) {
-    var j = tbDecodeConfigText(text);
+  parseIndexText: async function (text, baseUrl) {
+    var j = await tbDecodeConfigText(text);
     var rows = Array.isArray(j) ? j : (j.urls || j.list || j.sites || []);
     var links = [];
     (rows || []).forEach(function (x) {
@@ -316,20 +434,20 @@ var TvBox = {
     var linkId, cfgText, baseUrl, parsedCfg;
     if (text != null && String(text).trim()) {
       cfgText = String(text).replace(/^\uFEFF/, "").trim();
-      parsedCfg = tbDecodeConfigText(cfgText);
+      parsedCfg = await tbDecodeConfigText(cfgText);
       if (!parsedCfg || typeof parsedCfg !== "object") throw Error("配置 JSON 格式无效");
       baseUrl = url || "";
     } else {
       if (!/^https?:\/\//i.test(url)) throw Error("请输入有效的 HTTP(S) 链接");
       var r = await tbRequest(url, { timeoutMs: 15000 });
       cfgText = r.text; baseUrl = r.url || url;
-      parsedCfg = tbDecodeConfigText(cfgText);
+      parsedCfg = await tbDecodeConfigText(cfgText);
       if (!parsedCfg || typeof parsedCfg !== "object") throw Error("该链接不是有效的 TVBOX / 影视仓配置");
     }
     var d = TvBoxStore.load();
     if (!Array.isArray(parsedCfg.sites) && Array.isArray(parsedCfg.urls) && parsedCfg.urls.length) {
       /* 索引格式（urls 数组）：把其中每条影视仓链接都加入本地链接列表 */
-      var extra = this.parseIndexText(cfgText, baseUrl || "").map(function (l) { l.builtin = false; l.custom = true; return l; });
+      var extra = (await this.parseIndexText(cfgText, baseUrl || "")).map(function (l) { l.builtin = false; l.custom = true; return l; });
       var added = 0;
       extra.forEach(function (l) {
         if (d.customLinks.some(function (x) { return x.id === l.id || x.url === l.url; })) return;
@@ -379,7 +497,7 @@ var TvBox = {
         var r = await tbRequest(link.url, { timeoutMs: 15000 });
         text = r.text; baseUrl = r.url || link.url;
       }
-      var cfg = tbDecodeConfigText(text);
+      var cfg = await tbDecodeConfigText(text);
       if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) throw Error("影视仓配置格式无效");
       var sites = Array.isArray(cfg.sites) ? cfg.sites : [];
       if (!sites.length) {
@@ -387,7 +505,19 @@ var TvBox = {
         throw Error("配置中没有 sites 站点数据（可能已改版、失效或需要密码）");
       }
       var entry = { time: Date.now(), ok: true, cfg: cfg, sites: sites, baseUrl: baseUrl, text: text };
-      this.configCache[linkId] = entry; return entry;
+      this.configCache[linkId] = entry;
+      try {
+        var regSites = sites.map(function (rs) {
+          return {
+            key: String(rs.key || rs.api || ""), name: String(rs.name || ""), api: String(rs.api || ""),
+            ext: rs.ext != null ? (typeof rs.ext === "string" ? rs.ext : JSON.stringify(rs.ext)) : "",
+            type: Number(rs.type != null ? rs.type : 3),
+            jar: rs.jar ? tbJoinUrl(baseUrl, String(rs.jar)) : (cfg.spider ? tbJoinUrl(baseUrl, String(cfg.spider)) : "")
+          };
+        });
+        __tvboxNativeCall("tvbox.registerConfig", { sites: regSites, flags: cfg.flags || [] }).catch(function () {});
+      } catch (_) {}
+      return entry;
     } catch (e) {
       this.configCache[linkId] = { time: Date.now(), ok: false, error: e.message };
       throw e;
@@ -396,7 +526,16 @@ var TvBox = {
   classifySite: function (site, idx, baseUrl) {
     return tbClassifySite(site, idx, baseUrl);
   },
-  resolveSite: async function (linkId, idx, showProgress, force) {
+  resolveSite: function (linkId, idx, showProgress, force) {
+    var key = linkId + ":" + idx, self = this;
+    if (!force && this.resolvedCache[key]) return Promise.resolve(this.resolvedCache[key]);
+    this._resolving = this._resolving || {};
+    if (!force && this._resolving[key]) return this._resolving[key];
+    var p = this._resolveSiteImpl(linkId, idx, showProgress, force).finally(function () { try { delete self._resolving[key]; } catch (_) {} });
+    this._resolving[key] = p;
+    return p;
+  },
+  _resolveSiteImpl: async function (linkId, idx, showProgress, force) {
     var key = linkId + ":" + idx;
     if (!force && this.resolvedCache[key]) return this.resolvedCache[key];
     var cfg = await this.loadConfig(linkId);
@@ -440,7 +579,7 @@ var TvBox = {
         }
         rule = tbParseLooseJson(ruleText);
         if (rule && typeof rule === "object" && !rule["分类url"] && !rule["分类"] && !rule["数组"] && (rule.url || rule.api || rule.searchUrl)) {
-          info = { idx: idx, key: info.key, name: info.name, type: info.type, kind: "cms", api: info.api, apiUrl: tbJoinUrl(ruleBase, rule.url || rule.api), searchUrl: rule.searchUrl ? tbJoinUrl(ruleBase, rule.searchUrl) : "" };
+          info = { idx: idx, key: info.key, name: info.name, type: info.type, kind: "cms", api: info.api, apiUrl: tbJoinUrl(ruleBase, rule.url || rule.api), searchUrl: rule.searchUrl ? tbJoinUrl(ruleBase, rule.searchUrl) : "", header: info.header || null, searchable: info.searchable, quickSearch: info.quickSearch, indexs: info.indexs, changeable: info.changeable, extRaw: info.extRaw };
           rule = null;
         } else if (rule && typeof rule === "object" && !rule["分类url"] && !rule["分类"] && (rule["首页"] || rule["起始页"] || rule["二次截取"] || rule["站名"])) {
           /* XBPQ / 文才 style JSON rules are compatible with the HCX rule engine subset. */
@@ -497,27 +636,40 @@ var TvBox = {
     if (info.kind === "jar") {
       var jarRel = String(rawSite.jar || "").trim() || String((cfg.cfg && cfg.cfg.spider) || "").trim();
       info.jarUrl = jarRel ? tbJoinUrl(cfg.baseUrl, jarRel) : "";
+      info.rootSpider = (cfg.cfg && cfg.cfg.spider) ? tbJoinUrl(cfg.baseUrl, String(cfg.cfg.spider)) : "";
       info.key = String(rawSite.key || info.api || "");
       info.extRaw = rawSite.ext == null ? "" : (typeof rawSite.ext === "string" ? rawSite.ext : JSON.stringify(rawSite.ext));
       var extStr = String(info.extRaw || "").trim();
       var extUrl = /^https?:\/\//i.test(extStr) ? extStr : (/^\.{0,2}\//.test(extStr) && extStr.charAt(0) !== "{" ? tbJoinUrl(cfg.baseUrl, extStr) : "");
       info.extUrl = extUrl;
-      if (info.jarUrl || extUrl) {
-        try {
-          var cached = await __tvboxNativeCall("tvbox.cacheSite", {
-            siteKey: progressId + ":" + info.api + ":" + info.key,
-            jarUrl: info.jarUrl || "", extUrl: extUrl, progressId: progressId
-          });
-          if (cached) {
-            if (cached.jarFile) info.localJar = cached.jarFile;
-            if (cached.extFile) info.localExtFile = cached.extFile;
-            if (cached.extText != null) info.extText = cached.extText;
+      /* jar 本体统一交给原生 JarLoader 按 URL 哈希共享缓存下载一次；这里只读取远程 ext 文本（不重复下载插件包）。 */
+      info.localJar = "";
+      if (extUrl) {
+        TvBox.extTextCache = TvBox.extTextCache || {};
+        var ec = TvBox.extTextCache[extUrl];
+        if (ec && Date.now() - ec.time < 10 * 60 * 1000) {
+          info.extText = ec.text;
+        } else {
+          try {
+            var er = await tbRequest(extUrl, { timeoutMs: 8000 });
+            if (er && er.text) { info.extText = er.text; TvBox.extTextCache[extUrl] = { time: Date.now(), text: er.text }; }
+          } catch (_) {
+            try {
+              var cached = await __tvboxNativeCall("tvbox.cacheSite", { siteKey: "ext:" + tbHash(extUrl), extUrl: extUrl, progressId: "extcache" });
+              if (cached && cached.extText != null) info.extText = cached.extText;
+            } catch (__) {}
           }
-        } catch (_) {}
+        }
       }
-      if (info.localJar) info.jarUrl = info.localJar;
     }
     info.linkId = linkId; info.idx = idx;
+    info.timeout = Number(rawSite.timeout) || Number(info.timeout) || 0;
+    info.header = info.header || rawSite.header || null;
+    info.searchable = tbFlagDefault(rawSite.searchable, tbFlagDefault(info.searchable, 1));
+    info.quickSearch = tbFlagDefault(rawSite.quickSearch, tbFlagDefault(info.quickSearch, 1));
+    info.indexs = Number(rawSite.indexs != null ? rawSite.indexs : (info.indexs || 0)) || 0;
+    info.changeable = tbFlagDefault(rawSite.changeable, tbFlagDefault(info.changeable, 1));
+    if (info.extRaw == null) info.extRaw = rawSite.ext == null ? "" : (typeof rawSite.ext === "string" ? rawSite.ext : JSON.stringify(rawSite.ext));
     this.resolvedCache[key] = info; return info;
   },
   inspectLink: async function (linkId, force) {
@@ -585,7 +737,7 @@ var TvBox = {
     d.enabled = d.enabled.filter(function (id) { var p = TvBox.parseSourceId(id); return !(p && p.linkId === linkId && !p.link); });
     if (d.enabled.indexOf(mid) < 0) d.enabled.unshift(mid);
     d.siteInfo[mid] = { linkId: linkId, link: true, linkName: this.linkDisplayName(linkId), siteName: "全部子源", kind: "link" };
-    d.linkSitesCache[linkId] = { time: Date.now(), v: 2, sites: sites.map(function (s) { return { idx: s.idx, name: s.name, kind: s.kind }; }) };
+    this.cacheLinkSites(linkId, sites);
     d.initialized = true;
     TvBoxStore.save();
     if (activate) Settings.set("currentSource", mid);
@@ -704,7 +856,9 @@ var TvBox = {
             id: childId, name: cname, displayName: cname, version: "TVBOX", enabled: true,
             description: "TVBOX · " + name + " · " + s.name,
             hosts: host ? [host] : [], capabilities: ["categories", "catalog", "search", "detail", "resolve"],
-            kind: "tvbox-site", implicit: true, parentId: sid, parentName: name, siteKind: s.kind, sourceType: "tvbox", badge: "TVBOX", baseUrl: ""
+            kind: "tvbox-site", implicit: true, parentId: sid, parentName: name, siteKind: s.kind, sourceType: "tvbox", badge: "TVBOX", baseUrl: "",
+            searchable: s.searchable !== 0 && s.searchable !== false, quickSearch: s.quickSearch !== 0 && s.quickSearch !== false,
+            indexs: Number(s.indexs || 0) || 0, changeable: s.changeable !== 0 && s.changeable !== false
           });
         });
         return;
@@ -719,7 +873,9 @@ var TvBox = {
         id: sid, name: sname, displayName: sname, version: "TVBOX", enabled: true,
         description: "TVBOX · " + (info.linkName || self.linkDisplayName(p.linkId)) + " · " + (info.siteName || sname),
         hosts: shost ? [shost] : [], capabilities: ["categories", "catalog", "search", "detail", "resolve"],
-        kind: "tvbox", sourceType: "tvbox", badge: "TVBOX", baseUrl: ""
+        kind: "tvbox", sourceType: "tvbox", badge: "TVBOX", baseUrl: "",
+        searchable: TvBox.siteFlagsSync(p.linkId, p.idx).searchable, quickSearch: TvBox.siteFlagsSync(p.linkId, p.idx).quickSearch,
+        indexs: TvBox.siteFlagsSync(p.linkId, p.idx).indexs, changeable: TvBox.siteFlagsSync(p.linkId, p.idx).changeable
       });
     });
     return out;
@@ -751,13 +907,11 @@ var TvBox = {
       try {
         var stale = TvBoxStore.load().enabled.filter(function (id) { return self.isLinkSource(id); }).map(function (id) { return self.linkIdOfModule(id); }).filter(function (lid) {
           var c = TvBoxStore.load().linkSitesCache[lid];
-          return lid && (!c || !c.v || c.v < 2 || !Array.isArray(c.sites) || !c.sites.length || Date.now() - Number(c.time || 0) > 12 * 3600 * 1000);
+          return lid && (!c || !c.v || c.v < 3 || !Array.isArray(c.sites) || !c.sites.length || Date.now() - Number(c.time || 0) > 12 * 3600 * 1000);
         });
         if (stale.length) {
-          await Promise.race([
-            Promise.all(stale.map(function (lid) { return self.inspectLink(lid, false).catch(function () {}); })),
-            new Promise(function (r) { setTimeout(r, 7000); })
-          ]);
+          /* 后台静默刷新子源索引，绝不阻塞模块列表与首页加载。 */
+          stale.forEach(function (lid) { self.inspectLink(lid, false).then(function () { Events.fire("tvboxChanged", {}); }).catch(function () {}); });
         }
       } catch (_) {}
       return self.moduleListSync();
@@ -771,6 +925,22 @@ var TvBox = {
     return self._readyPromise;
   }
 };
+function tbFlagDefault(v, def) {
+  if (v === undefined || v === null || v === "") return def;
+  if (v === 0 || v === "0" || v === false) return 0;
+  return 1;
+}
+function tbSiteCacheEntry(s) {
+  s = s || {};
+  return {
+    idx: s.idx, name: s.name, kind: s.kind,
+    header: s.header || null,
+    searchable: tbFlagDefault(s.searchable, 1),
+    quickSearch: tbFlagDefault(s.quickSearch, 1),
+    indexs: Number(s.indexs || 0) || 0,
+    changeable: tbFlagDefault(s.changeable, 1)
+  };
+}
 function tbParseRuleAny(text) {
   var s = String(text == null ? "" : text).trim();
   if (!s) return null;
@@ -806,7 +976,7 @@ function tbClassifySite(site, idx, baseUrl) {
   var api = String(site.api == null ? "" : site.api).trim();
   var type = Number(site.type);
   var ext = site.ext;
-  var out = { idx: idx, key: String(site.key || ("site" + idx)), name: String(site.name || site.key || ("站点" + (idx + 1))).trim(), type: type, api: api, ext: ext, kind: "unsupported", reason: "" };
+  var out = { idx: idx, key: String(site.key || ("site" + idx)), name: String(site.name || site.key || ("站点" + (idx + 1))).trim(), type: type, api: api, ext: ext, kind: "unsupported", reason: "", header: site.header || null, searchable: tbFlagDefault(site.searchable, 1), quickSearch: tbFlagDefault(site.quickSearch, 1), indexs: Number(site.indexs || 0) || 0, changeable: tbFlagDefault(site.changeable, 1) };
   if (type === 1 && /^https?:\/\//i.test(api)) {
     if (/^https?:\/\//i.test(api) && /\.(js|py|txt|jar|php\?.*=js)(\?|#|$)/i.test(api)) { out.kind = "js"; out.jsUrl = api; out.reason = ""; return out; }
     out.kind = "cms"; out.apiUrl = api; return out;
@@ -1805,10 +1975,13 @@ function tbCmsItem(it, source) {
   return {
     id: source + ":" + rawId, sourceId: rawId, title: title, cover: String(pic || "").trim(), remark: String(remark || ""), year: String(year || ""),
     typeName: String(tname || ""), subtitle: [tname, year].filter(Boolean).join(" · "),
+    action: it.action != null ? String(it.action) : "",
+    tag: String(it.tag != null && it.tag !== "" ? it.tag : (it.vod_tag != null && it.vod_tag !== "" ? it.vod_tag : ((it.cate != null && it.cate !== "" && it.cate !== false) ? "folder" : ""))),
+    cate: it.cate != null ? it.cate : undefined,
     channelName: "" /* filled by caller */
   };
 }
-function tbCmsPlayLines(v) {
+function tbCmsPlayLines(v, allowNonHttp) {
   var froms = String(v.vod_play_from || v.play_from || "").split("$$$");
   var urls = String(v.vod_play_url || v.play_url || "").split("$$$");
   var lines = [];
@@ -1819,7 +1992,7 @@ function tbCmsPlayLines(v) {
       part = part.trim(); if (!part) return;
       var k = part.indexOf("$"), name, url;
       if (k >= 0) { name = part.slice(0, k).trim(); url = part.slice(k + 1).trim(); } else { name = ""; url = part; }
-      if (!/^https?:\/\//i.test(url)) return;
+      if (!allowNonHttp && !/^https?:\/\//i.test(url)) return;
       if (!name) name = "第" + (eps.length + 1) + "集";
       eps.push({ name: name, url: url });
     });
@@ -1844,7 +2017,7 @@ function tbCmsDetailMeta(v, source, site, lines, primaryIdx, imageBase) {
   var area = String(v.vod_area || v.area || "").trim();
   var tname = String(v.type_name || v.typeName || "").trim();
   var score = String(v.vod_score || v.score || "").trim();
-  var total = Number(v.vod_total || 0) || lines[primaryIdx].episodes.length;
+  var total = Number(v.vod_total || 0) || (lines[primaryIdx] ? lines[primaryIdx].episodes.length : 0);
   var channelName = "TVBOX · " + (site.linkName || "影视仓") + " · " + site.name;
   var tags = [tname, area, year, v.vod_lang || ""].filter(Boolean);
   return {
@@ -1991,13 +2164,19 @@ async function tbLinkContext(source) {
   return { linkId: linkId, linkName: TvBox.linkDisplayName(linkId), sites: sites };
 }
 async function tbJarCall(site, action, args) {
-  if (!site.jarUrl) throw Error("该站点缺少爬虫插件 jar 地址");
+  var isJs = site.kind === "js";
+  if (!isJs && !site.jarUrl && !site.rootSpider) throw Error("该站点缺少爬虫插件 jar 地址");
   var useExt = site.extRaw == null ? "" : site.extRaw;
   var cachedText = String(site.extText == null ? "" : site.extText).trim();
   if (cachedText && (/xbpq/i.test(site.api || "") || cachedText.charAt(0) === "{" || cachedText.charAt(0) === "[")) useExt = cachedText;
   var r = await __tvboxNativeCall("tvbox.call", {
-    jarUrl: site.localJar || site.jarUrl, api: site.api, ext: useExt,
-    siteKey: site.key || site.api, action: action, args: args || [], timeoutMs: 30000
+    jarUrl: site.jarUrl || site.rootSpider || "",
+    spider: site.rootSpider || "",
+    kind: site.kind || "jar",
+    type: Number(site.type != null ? site.type : 3),
+    api: site.api, ext: useExt, header: site.header || undefined,
+    siteKey: String(site.key || site.api), siteName: site.name || "",
+    action: action, args: args || [], timeoutMs: Math.max(35000, Math.min(90000, (Number(site.timeout) > 0 ? Number(site.timeout) * 1000 + 12000 : 35000)))
   });
   return r || {};
 }
@@ -2012,27 +2191,98 @@ async function tbJsCall(site, action, args) {
   return r || {};
 }
 async function tbSpiderCall(site, action, args) {
-  return site.kind === "js" ? tbJsCall(site, action, args) : tbJarCall(site, action, args);
+  if (site.kind === "js") {
+    try { return await tbJarCall(site, action, args); } catch (_) {}
+    return tbJsCall(site, action, args);
+  }
+  return tbJarCall(site, action, args);
+}
+function tbSiteTimeoutMs(site, minMs, maxMs) {
+  var st = Number(site && site.timeout);
+  if (!(st > 0)) st = 18;
+  var ms = st * 1000 + 8000;
+  if (!(ms > 0)) ms = minMs;
+  return Math.max(minMs, Math.min(maxMs, ms));
+}
+function tbCleanSearchTitle(raw) {
+  var s = String(raw || "").trim();
+  if (!s) return "";
+  if (/[:：]/.test(s)) {
+    var seg = s.split(/[:：]/)[0].trim();
+    if (seg.length >= 1 && (s.length - seg.length > 8 || /已和谐|和谐|关注|仅供测试|补片/.test(s))) s = seg;
+  }
+  s = s.replace(/[\[（【][^\]）】]*(仅供测试|24\s*小时|删除|测试|关注|群[:：]?|微信|QQ|补片)[^\]）】]*[\]）】]/g, " ")
+       .replace(/(已和谐|和谐中|已下架|关注|私信补片|仅供测试|请\s*24\s*小时内删除|24\s*小时内删除|24\s*小时删除|备用号|公众号|永久免费|加群)/g, " ");
+  s = s.replace(/\s+/g, " ").trim();
+  if (s.length > 28) s = s.slice(0, 28).trim();
+  return s;
+}
+function tbNormTitle(s) {
+  return String(s || "").toLowerCase().replace(/[^\w\u4e00-\u9fa5]/g, "");
+}
+function tbCleanDisplayTitle(raw, hint) {
+  var h = String(hint || "").trim();
+  if (h && h.length <= 26 && !/已和谐|仅供测试|关注|私信补片/.test(h)) return h;
+  return tbCleanSearchTitle(raw) || String(raw || h || "").trim();
+}
+async function tbSiteHome(site, force) {
+  TvBox.homeCache = TvBox.homeCache || {};
+  var ck = (site.linkId || "") + ":" + (site.idx != null ? site.idx : site.source);
+  var c = TvBox.homeCache[ck];
+  var prevData = (c && c.data && typeof c.data === "object" && Object.keys(c.data).length) ? c.data : null;
+  if (!force && c) {
+    if (c.promise) return c.promise;
+    if (Date.now() - c.time < 5 * 60 * 1000) return c.data;
+  }
+  var p = (async function () {
+    var jh = await tbWithTimeout(tbSpiderCall(site, "home", [true]), tbSiteTimeoutMs(site, 28000, 45000), null);
+    var home = (jh && jh.home) || jh || {};
+    if ((!home || !Array.isArray(home.list) || !home.list.length)) {
+      var hvList = (jh && jh.homeVideo && Array.isArray(jh.homeVideo.list)) ? jh.homeVideo.list : ((jh && Array.isArray(jh.list)) ? jh.list : null);
+      if (hvList && hvList.length) home = Object.assign({}, home || {}, { list: hvList });
+    }
+    if (!home || typeof home !== "object") home = {};
+    var hasContent = (Array.isArray(home.list) && home.list.length) || (Array.isArray(home.class) && home.class.length);
+    if (hasContent) TvBox.homeCache[ck] = { time: Date.now(), data: home };
+    else { delete TvBox.homeCache[ck]; if (prevData) return prevData; }
+    return home;
+  })();
+  TvBox.homeCache[ck] = { time: Date.now(), promise: p, data: prevData || undefined };
+  try { return await p; } catch (e) { delete TvBox.homeCache[ck]; if (prevData) return prevData; throw e; }
+}
+
+function tbHomeClassList(home) {
+  var classes = (home && Array.isArray(home.class)) ? home.class : [];
+  var ids = new Set(classes.map(function (c) { return String(c && c.type_id); }));
+  return classes.filter(function (c) { return c && c.type_id != null && c.type_name; }).map(function (c) {
+    var pid = Number(c.type_pid || 0);
+    var o = { id: String(c.type_id), name: String(c.type_name).trim() };
+    if (pid && ids.has(String(pid)) && String(pid) !== String(c.type_id)) o.parentId = String(pid);
+    return o;
+  });
 }
 async function tbSiteCategories(site) {
   if (site.kind === "jar" || site.kind === "js") {
-    var jh = await tbSpiderCall(site, "home", [true]);
-    var home = (jh && jh.home) || jh || {};
-    var classes = Array.isArray(home.class) ? home.class : [];
-    var ids = new Set(classes.map(function (c) { return String(c.type_id); }));
-    return classes.filter(function (c) { return c && c.type_id != null && c.type_name; }).map(function (c) {
-      var pid = Number(c.type_pid || 0);
-      var o = { id: String(c.type_id), name: String(c.type_name).trim() };
-      if (pid && ids.has(String(pid)) && String(pid) !== String(c.type_id)) o.parentId = String(pid);
-      return o;
-    });
+    TvBox.catCache = TvBox.catCache || {};
+    var ccKey = (site.linkId || "") + ":" + (site.idx != null ? site.idx : site.source);
+    var home = await tbWithTimeout(tbSiteHome(site, false), tbSiteTimeoutMs(site, 28000, 45000), null);
+    var cats = home ? tbHomeClassList(home) : [];
+    if (!cats.length && home && home.filters && typeof home.filters === "object") {
+      Object.keys(home.filters).forEach(function (k) {
+        var ks = String(k);
+        if (ks && ks !== "-1" && ks !== "0" && !/config|setting/i.test(ks)) cats.push({ id: ks, name: "频道" + ks });
+      });
+    }
+    if (cats.length) { TvBox.catCache[ccKey] = { time: Date.now(), cats: cats }; return cats; }
+    var cc = TvBox.catCache[ccKey];
+    return (cc && cc.cats) ? cc.cats : [];
   }
   if (site.kind === "hcx") {
     var cats = tbHcxCategories(site.rule);
     if (!cats.length) return [];
     return cats.map(function (c) { return { id: String(c.id), name: c.name, filters: (c.filters || []).map(function (g) { return Object.assign({}, g); }) }; });
   }
-  var j = await tbFetchCms(site, { ac: "list", pg: 1 });
+  var j = await tbWithTimeout(tbFetchCms(site, { ac: "list", pg: 1 }), 10000, { class: [] });
   var classes = Array.isArray(j.class) ? j.class : [];
   var ids = new Set(classes.map(function (c) { return String(c.type_id); }));
   return classes.filter(function (c) { return c && c.type_id != null && c.type_name; }).map(function (c) {
@@ -2042,32 +2292,63 @@ async function tbSiteCategories(site) {
     return o;
   });
 }
-async function tbLinkCategories(source) {
-  var ctx = await tbLinkContext(source);
-  var pick = ctx.sites.slice();
-  if (!pick.length) throw Error("该影视仓中没有可解析的子源");
-  var results = await Promise.all(pick.map(function (s) {
-    return tbWithTimeout((async function () {
-      var site = await tbSiteContext(ctx.linkId, s.idx);
-      var cats = await tbSiteCategories(site);
-      return { idx: s.idx, cats: cats || [] };
-    })().catch(function () { return { idx: s.idx, cats: [] }; }), 9000, { idx: s.idx, cats: [] });
-  }));
+
+function tbBuildAggGroups(results, fallbackPick) {
   var groups = [], byName = {};
   results.forEach(function (r) {
+    if (!r) return;
     (r.cats || []).forEach(function (c) {
       var name = String(c.name || "").trim(); if (!name) return;
-      var key = name.toLowerCase();
-      var g = byName[key];
+      var key = name.toLowerCase(), g = byName[key];
       if (!g) { g = byName[key] = { name: name, members: [], filters: c.filters || [] }; groups.push(g); }
       if (g.members.length < 6 && !g.members.some(function (m) { return m.idx === r.idx; })) g.members.push({ idx: r.idx, cat: String(c.id) });
     });
   });
-  if (!groups.length) {
-    var members = pick.slice(0, 8).map(function (s) { return { idx: s.idx, cat: "" }; });
-    return [{ id: tbEncodeAggCategory(members), name: "全部影视" }];
-  }
-  return groups.map(function (g) { return { id: tbEncodeAggCategory(g.members), name: g.name, filters: g.filters }; });
+  var out = [];
+  out.push({ id: "", name: "推荐" });
+  groups.forEach(function (g) { out.push({ id: tbEncodeAggCategory(g.members), name: g.name, filters: g.filters }); });
+  if (!out.length) out.push({ id: tbEncodeAggCategory(fallbackPick.slice(0, 8).map(function (s) { return { idx: s.idx, cat: "" }; })), name: "全部影视" });
+  return out;
+}
+async function tbLinkCategories(source) {
+  var ctx = await tbLinkContext(source);
+  var pick = ctx.sites.filter(function (s) { return s.kind !== "unsupported"; });
+  if (!pick.length) pick = ctx.sites.slice();
+  if (!pick.length) throw Error("该影视仓中没有可解析的子源");
+  var cached = TvBox.aggCats[source];
+  if (cached && cached.cats && cached.cats.length && Date.now() - cached.time < 3 * 60 * 1000) return cached.cats;
+  var resultsMap = {}, doneCount = 0, notifiedFull = false;
+  var fallbackPick = pick.slice(0, 12);
+  var work = pick.map(function (s) {
+    return (async function () {
+      try {
+        var site = await tbSiteContext(ctx.linkId, s.idx);
+        var cats = await tbWithTimeout(tbSiteCategories(site), 8000, []);
+        resultsMap[s.idx] = { idx: s.idx, cats: cats || [] };
+      } catch (_) { resultsMap[s.idx] = { idx: s.idx, cats: [] }; }
+      doneCount++;
+      if (doneCount === pick.length && !notifiedFull) {
+        notifiedFull = true;
+        var all = pick.map(function (x) { return resultsMap[x.idx] || { idx: x.idx, cats: [] }; });
+        var fullCats = tbBuildAggGroups(all, fallbackPick);
+        TvBox.aggCats[source] = { time: Date.now(), cats: fullCats };
+        Events.fire("tvboxCatsUpdated", { source: source, cats: fullCats });
+      }
+    })();
+  });
+  var fastResults = await new Promise(function (resolve) {
+    var settled = false;
+    function fin() {
+      if (settled) return; settled = true;
+      var got = pick.filter(function (s) { return resultsMap[s.idx]; }).map(function (s) { return resultsMap[s.idx]; });
+      resolve(got);
+    }
+    setTimeout(fin, 2400);
+    Promise.all(work).then(fin, fin);
+  });
+  var cats = tbBuildAggGroups(fastResults, fallbackPick);
+  TvBox.aggCats[source] = { time: Date.now(), cats: cats };
+  return cats;
 }
 async function tbCategories(params) {
   var source = params.source;
@@ -2083,13 +2364,91 @@ async function tbCatalogSite(site, source, category, page, filters) {
   var chan = "TVBOX · " + (site.linkName || "影视仓") + " · " + site.name;
   if (site.kind === "hcx") return tbHcxCatalog(site, source, category, page, filters);
   if (site.kind === "jar" || site.kind === "js") {
-    var jr = await tbSpiderCall(site, "category", [category == null ? "" : String(category), String(page), true, filters || {}]);
-    var jl = Array.isArray(jr.list) ? jr.list : [];
-    var jitems = jl.map(function (it) { var d = tbCmsItem(it, source); d.channelName = chan; return d; });
-    var jpc = Number(jr.pagecount || 0);
-    var jhas = jpc > 0 ? page < jpc : jitems.length > 0;
-    if (!jitems.length) jhas = false;
-    return { items: jitems, hasMore: jhas };
+    var catStr = category == null ? "" : String(category);
+    var catTmo = tbSiteTimeoutMs(site, 22000, 32000);
+    var hasFilter = filters && Object.keys(filters).some(function (k) { return filters[k] != null && String(filters[k]) !== ""; });
+    function mapList(list) {
+      return (list || []).map(function (it) { var d = tbCmsItem(it, source); d.channelName = chan; return d; }).filter(function (d) { return d && (d.title || d.action); });
+    }
+    function fetchCat(tid, timeoutMs) {
+      return Promise.resolve().then(function () {
+        return tbSpiderCall(site, "category", [tid, String(page), true, filters || {}]);
+      }).then(function (jr) {
+        jr = jr || {};
+        var items = mapList(jr.list);
+        var jpc = Number(jr.pagecount || 0);
+        return { items: items, hasMore: items.length > 0 && (jpc > 0 ? page < jpc : true), _pagecount: jpc };
+      }).catch(function () { return { items: [], hasMore: false }; });
+    }
+    function fetchHome() {
+      return tbSiteHome(site, false).then(function (home) {
+        home = home || {};
+        var hl = Array.isArray(home.list) ? home.list : [];
+        var items = mapList(hl);
+        return { items: items, hasMore: false, home: home };
+      }).catch(function () { return { items: [], hasMore: false, home: null }; });
+    }
+    function firstNonEmpty(promises, maxWaitMs) {
+      return new Promise(function (resolve) {
+        var remaining = promises.length, settled = false;
+        var timer = setTimeout(function () { if (!settled) { settled = true; resolve(null); } }, maxWaitMs);
+        function finish(v) { if (settled) return; settled = true; clearTimeout(timer); resolve(v); }
+        promises.forEach(function (p) {
+          Promise.resolve(p).then(function (r) {
+            if (settled) return;
+            if (r && r.items && r.items.length) { finish(r); return; }
+            remaining--;
+            if (remaining <= 0) finish(r || { items: [], hasMore: false });
+          }, function () { remaining--; if (remaining <= 0 && !settled) finish({ items: [], hasMore: false }); });
+        });
+        if (!promises.length) finish({ items: [], hasMore: false });
+      });
+    }
+
+    if (catStr === "" && page === 1 && !hasFilter) {
+      /* 推荐 tab：category("") 与 home.list 同时并发，谁先返回非空列表就先用谁，避免 category("") 卡 15s 拖死 home.list */
+      var catP = tbWithTimeout(fetchCat(catStr), catTmo, { items: [], hasMore: false });
+      var homeP2 = tbWithTimeout(fetchHome(), tbSiteTimeoutMs(site, 30000, 45000), { items: [], hasMore: false, home: null });
+      var winRes = await firstNonEmpty([catP, homeP2], tbSiteTimeoutMs(site, 32000, 45000));
+      var jitems = (winRes && winRes.items) || [];
+      var jhas = !!(winRes && winRes.hasMore && jitems.length);
+      var homeObj = (winRes && winRes.home) || null;
+      if (!jitems.length) {
+        homeObj = homeObj || await tbWithTimeout(tbSiteHome(site, false), 12000, null);
+        if (homeObj && Array.isArray(homeObj.list) && homeObj.list.length) {
+          jitems = mapList(homeObj.list);
+        }
+      }
+      if (!jitems.length && homeObj && Array.isArray(homeObj.class)) {
+        var firstTid = "";
+        for (var ci = 0; ci < homeObj.class.length; ci++) {
+          var c0 = homeObj.class[ci] || {};
+          var tid = String(c0.type_id == null ? "" : c0.type_id);
+          var tname = String(c0.type_name || "");
+          if (tid && !/^(-1|0)$/.test(tid) && !/config|setting|设置|配置/i.test(tname + " " + tid)) { firstTid = tid; break; }
+        }
+        if (firstTid) {
+          var r2 = await tbWithTimeout(fetchCat(firstTid), 15000, { items: [], hasMore: false });
+          if (r2 && r2.items && r2.items.length) { jitems = r2.items; jhas = r2.hasMore; }
+        }
+      }
+      return { items: jitems, hasMore: jhas };
+    }
+
+    var jrRes = await tbWithTimeout(fetchCat(catStr), catTmo, { items: [], hasMore: false });
+    var outItems = (jrRes && jrRes.items) || [];
+    var outHas = !!(jrRes && jrRes.hasMore && outItems.length);
+    if (!outItems.length && page === 1 && catStr !== "" && catStr !== "-1" && !hasFilter) {
+      var home4 = await tbWithTimeout(tbSiteHome(site, false), 10000, null);
+      var hl4 = home4 && Array.isArray(home4.list) ? home4.list : [];
+      if (hl4.length) { outItems = mapList(hl4); outHas = false; }
+    }
+    if (!outItems.length && page === 1 && catStr === "-1") {
+      var home3 = await tbWithTimeout(tbSiteHome(site, false), 12000, null);
+      var hl3 = home3 && Array.isArray(home3.list) ? home3.list : [];
+      if (hl3.length) outItems = mapList(hl3);
+    }
+    return { items: outItems, hasMore: outHas };
   }
   var q = { ac: "videolist", pg: page };
   if (category !== undefined && category !== null && category !== "") q.t = category;
@@ -2100,6 +2459,8 @@ async function tbCatalogSite(site, source, category, page, filters) {
   if (j.list.length === 0) hasMore = false;
   return { items: items, hasMore: hasMore };
 }
+
+
 function tbAggRewriteItem(it, site, aggIdx, publicSource, linkName) {
   var raw = it.sourceId != null ? String(it.sourceId) : String(it.id || "");
   if (raw.indexOf(site.source + ":") === 0) raw = raw.slice(site.source.length + 1);
@@ -2109,32 +2470,112 @@ function tbAggRewriteItem(it, site, aggIdx, publicSource, linkName) {
     channelName: "TVBOX · " + (linkName || "影视仓") + " · " + site.name
   });
 }
+function tbAggDedupeKey(it) {
+  return String(it.title || "").trim().toLowerCase() + "|" + String(it.year || "") + "|" + String(it.action || "");
+}
+async function tbPool(list, concurrency, worker, stopFn) {
+  var arr = list.slice(), pos = 0, active = 0;
+  return new Promise(function (resolve) {
+    var finished = false;
+    function done() { if (!finished) { finished = true; resolve(); } }
+    function spawnOne(it) {
+      active++;
+      Promise.resolve().then(function () { return worker(it); }).catch(function () {}).finally(function () {
+        active--;
+        pump();
+      });
+    }
+    function pump() {
+      if (finished) return;
+      if ((stopFn && stopFn()) || pos >= arr.length) { if (active === 0 || (stopFn && stopFn())) done(); }
+      while (active < concurrency && pos < arr.length && !(stopFn && stopFn())) {
+        spawnOne(arr[pos++]);
+      }
+      if (active === 0 && (pos >= arr.length || (stopFn && stopFn()))) done();
+    }
+    pump();
+  });
+}
 async function tbLinkCatalog(params) {
   var source = params.source, page = Math.max(1, Number(params.page) || 1), filters = params.filters || {};
   var ctx = await tbLinkContext(source);
   var members = tbDecodeAggCategory(params.category);
   if (!members) {
-    var cap = ctx.sites.slice();
+    var cap = ctx.sites.filter(function (s) { return s.kind !== "unsupported"; });
+    if (!cap.length) cap = ctx.sites;
     if (!cap.length) throw Error("该影视仓中没有可解析的子源");
     members = cap.map(function (s) { return { idx: s.idx, cat: "" }; });
   }
   var usable = members.filter(function (m) { return ctx.sites.some(function (s) { return s.idx === m.idx; }); });
   if (!usable.length) throw Error("该分类下暂无可用的子源");
-  var settled = await Promise.all(usable.map(function (m) {
-    return tbWithTimeout((async function () {
-      var site = await tbSiteContext(ctx.linkId, m.idx);
-      var res = await tbCatalogSite(site, site.source, m.cat, page, filters);
-      return { idx: m.idx, site: site, res: res };
-    })().catch(function () { return null; }), 9000, null);
-  }));
-  var items = [], anyMore = false;
-  settled.forEach(function (r) {
+
+  async function fetchMember(m) {
+    var site = await tbSiteContext(ctx.linkId, m.idx);
+    var res = await tbCatalogSite(site, site.source, m.cat, page, filters);
+    return { idx: m.idx, site: site, res: res };
+  }
+
+  /* 单个源（单源首页 / 单分类成员）直接返回完整结果，不启用流式。 */
+  if (usable.length === 1 && !params.__allowStream) {
+    var one = await fetchMember(usable[0]).catch(function () { return null; });
+    var singleItems = one && one.res ? one.res.items.map(function (it) { return TvBox.isLinkSource(source) ? tbAggRewriteItem(it, one.site, one.idx, source, ctx.linkName) : it; }) : [];
+    return { items: singleItems, hasMore: !!(one && one.res && one.res.hasMore && singleItems.length) };
+  }
+
+  /* 多子源聚合：按返回先后顺序流式合并——任一源先出非空列表就立刻返回给首页渲染，其余源后台增量推送。 */
+  var streamId = (TvBox._streamSeq = (TvBox._streamSeq || 0) + 1);
+  var merged = [], seen = new Set(), results = [], resolved = false, finishedAll = false;
+  var pushedCount = 0;
+  function harvest(r) {
     if (!r || !r.res) return;
-    if (r.res.hasMore) anyMore = true;
-    (r.res.items || []).forEach(function (it) { items.push(tbAggRewriteItem(it, r.site, r.idx, source, ctx.linkName)); });
+    results.push(r);
+    (r.res.items || []).forEach(function (it) {
+      var rw = TvBox.isLinkSource(source) ? tbAggRewriteItem(it, r.site, r.idx, source, ctx.linkName) : it;
+      var k = tbAggDedupeKey(rw);
+      if (!rw.title && !rw.action) return;
+      if (seen.has(k)) return;
+      seen.add(k);
+      merged.push(rw);
+    });
+  }
+  function drainNew() {
+    var out = merged.slice(pushedCount);
+    pushedCount = merged.length;
+    return out;
+  }
+  var allWork = tbPool(usable, 12, function (m) {
+    if (finishedAll) return Promise.resolve();
+    return tbWithTimeout(fetchMember(m).catch(function () { return null; }), 8000, null).then(function (r) {
+      harvest(r);
+      if (!resolved && merged.length > 0) { resolved = true; }
+      else if (resolved && r && merged.length > pushedCount) {
+        Events.fire("tvboxCatalogMore", { streamId: streamId, items: drainNew(), hasMore: true });
+      }
+    });
   });
-  items = tbDedupe(items, function (x) { return String(x.title || "").toLowerCase() + "|" + (x.year || ""); });
-  return { items: items, hasMore: anyMore && items.length > 0 };
+  var timeoutP = new Promise(function (r) { setTimeout(r, 6500); });
+  await Promise.race([
+    new Promise(function (resolve) {
+      var iv = setInterval(function () { if (resolved || results.length >= usable.length) { clearInterval(iv); resolve(); } }, 60);
+    }),
+    timeoutP
+  ]);
+  var firstItems = drainNew();
+  if (firstItems.length) resolved = true;
+  if (!results.length) {
+    await new Promise(function (resolve) { setTimeout(resolve, Math.max(0, 9000 - 6500)); });
+    firstItems = drainNew();
+  }
+  var totalMore = results.some(function (r) { return r.res && r.res.hasMore; });
+  allWork.then(function () {
+    if (finishedAll) return;
+    finishedAll = true;
+    var extra = drainNew();
+    if (extra.length) Events.fire("tvboxCatalogMore", { streamId: streamId, items: extra, hasMore: true });
+    var anyMore = results.some(function (r) { return r.res && r.res.hasMore; });
+    Events.fire("tvboxCatalogDone", { streamId: streamId, hasMore: anyMore && merged.length > 0 });
+  });
+  return { items: firstItems, hasMore: firstItems.length > 0 || !finishedAll, streaming: true, streamId: streamId, partial: !finishedAll };
 }
 async function tbCatalog(params) {
   var source = params.source, page = Math.max(1, Number(params.page) || 1), category = params.category, filters = params.filters || {};
@@ -2143,10 +2584,13 @@ async function tbCatalog(params) {
   return tbCatalogSite(site, source, category, page, filters);
 }
 async function tbSearchSite(site, source, query, page) {
+  if (site.searchable === 0 || site.searchable === false || site.searchable === "0") return { items: [], hasMore: false };
   if (site.kind === "hcx") return tbHcxSearch(site, source, query, page);
   var chan = "TVBOX · " + (site.linkName || "影视仓") + " · " + site.name;
   if (site.kind === "jar" || site.kind === "js") {
-    var sj = await tbSpiderCall(site, "search", [query, false, String(page)]);
+    var quick = site.quickSearch !== 0 && site.quickSearch !== false && site.quickSearch !== "0";
+    var sj = {};
+    try { sj = await tbSpiderCall(site, "search", [query, quick, String(page)]); } catch (_) { sj = {}; }
     var sl = Array.isArray(sj.list) ? sj.list : [];
     var sitems = sl.map(function (it) { var d = tbCmsItem(it, source); d.channelName = chan; return d; });
     var spc = Number(sj.pagecount || 0);
@@ -2162,17 +2606,28 @@ async function tbLinkSearch(params) {
   var source = params.source, query = String(params.query || "").trim(), page = Math.max(1, Number(params.page) || 1);
   if (!query) return { items: [], hasMore: false };
   var ctx = await tbLinkContext(source);
-  var pick = ctx.sites.slice();
-  if (!pick.length) throw Error("该影视仓中没有可解析的子源");
-  var settled = await Promise.all(pick.map(function (s) {
-    return tbWithTimeout((async function () {
-      var site = await tbSiteContext(ctx.linkId, s.idx);
-      var res = await tbSearchSite(site, site.source, query, page);
-      return { idx: s.idx, site: site, res: res };
-    })().catch(function () { return null; }), 8000, null);
-  }));
+  var pick = ctx.sites.filter(function (s) { return s.searchable !== 0 && s.searchable !== false && s.searchable !== "0"; });
+  if (!pick.length) return { items: [], hasMore: false };
+  var settledMap = {}, doneCnt = 0;
+  var work = pick.map(function (s) {
+    return (async function () {
+      try {
+        var site = await tbSiteContext(ctx.linkId, s.idx);
+        var res = await tbWithTimeout(tbSearchSite(site, site.source, query, page), 6500, { items: [] });
+        settledMap[s.idx] = { idx: s.idx, site: site, res: res };
+      } catch (_) {}
+      doneCnt++;
+    })();
+  });
+  await new Promise(function (resolve) {
+    var done = false;
+    function fin() { if (!done) { done = true; resolve(); } }
+    setTimeout(fin, 5500);
+    Promise.all(work).then(fin, fin);
+  });
   var items = [], anyMore = false;
-  settled.forEach(function (r) {
+  pick.forEach(function (s) {
+    var r = settledMap[s.idx];
     if (!r || !r.res) return;
     if (r.res.hasMore) anyMore = true;
     (r.res.items || []).forEach(function (it) { items.push(tbAggRewriteItem(it, r.site, r.idx, source, ctx.linkName)); });
@@ -2186,84 +2641,223 @@ async function tbSearch(params) {
   var site = await tbSourceContext(source);
   return tbSearchSite(site, source, query, page);
 }
-function tbMakeChapters(source, sourceId, lines, primaryIdx) {
-  /* cached lines are re-ordered with the primary line at index 0. */
-  var ps = lines[primaryIdx].episodes;
+function tbMakeChapters(source, pubId, lines, primaryIdx) {
+  if (!lines || !lines.length || !lines[primaryIdx]) return [];
+  var ps = lines[primaryIdx].episodes || [];
   return ps.map(function (ep, epIdx) {
     return {
-      id: TB_EP_PREFIX + "0:" + epIdx + ":" + sourceId,
+      id: TB_EP_PREFIX + "0:" + epIdx + ":" + pubId,
       title: ep.name, currentEpisode: epIdx + 1,
-      tvboxLine: 0, tvboxEp: epIdx, tvboxSourceId: sourceId
+      tvboxLine: 0, tvboxEp: epIdx, tvboxSourceId: pubId
     };
   });
 }
+async function tbFetchVodDetail(site, rawId) {
+  if (site.kind === "jar" || site.kind === "js") {
+    var jd = await tbSpiderCall(site, "detail", [rawId]);
+    return jd && jd.list && jd.list[0] ? jd.list[0] : null;
+  }
+  var j = await tbFetchCms(site, { ac: "videolist", ids: rawId });
+  var v = j.list && j.list[0];
+  if (!v) { var j2 = await tbFetchCms(site, { ac: "detail", ids: rawId }); v = j2.list && j2.list[0]; }
+  return v || null;
+}
+function tbBuildEntryFromV(v, site, pubSource, pubId) {
+  var lines = tbCmsPlayLines(v, site.kind === "jar" || site.kind === "js");
+  var primary = lines.length ? tbPickPrimaryLine(lines) : 0;
+  var orderedLines = lines.length ? [lines[primary]].concat(lines.filter(function (_, i) { return i !== primary; })) : [];
+  var meta = tbCmsDetailMeta(v, pubSource, site, orderedLines, 0);
+  meta.id = pubSource + ":" + pubId;
+  meta.sourceId = pubId;
+  meta.pageUrl = ""; meta.detailUrl = "";
+  var chapters = tbMakeChapters(pubSource, pubId, orderedLines, 0);
+  var entry = { time: Date.now(), lines: orderedLines, drama: meta, danmaku: tbNormalizeDanmaku(v), siteSource: site.source, siteName: site.name };
+  return { entry: entry, meta: meta, chapters: chapters, linesCount: orderedLines.length, v: v };
+}
+async function tbTryDetailOnce(site, rawId) {
+  var ms = Math.max(20000, Math.min(38000, (Number(site && site.timeout) > 0 ? Number(site.timeout) * 1000 + 6000 : 24000)));
+  try { return await tbWithTimeout(tbFetchVodDetail(site, rawId), ms, null); } catch (_) { return null; }
+}
+async function tbFallbackDetail(site, title) {
+  if (!title) return null;
+  var cleanT = tbCleanSearchTitle(title) || String(title).trim().slice(0, 16);
+  var normT = tbNormTitle(cleanT);
+  if (!cleanT || normT.length < 1) return null;
+  var mainWork = (async function () {
+    var ctx = await tbLinkContext(TvBox.linkModuleId(site.linkId));
+    var candidates = ctx.sites.filter(function (s) {
+      return s.idx !== site.idx && (s.kind === "cms" || s.kind === "jar" || s.kind === "js") &&
+        s.searchable !== 0 && s.searchable !== false && s.searchable !== "0";
+    });
+    /* Prefer plain CMS / non-pan jar sources that can play m3u8 without pan cookies first. */
+    candidates.sort(function (a, b) {
+      function rank(x) {
+        if (x.kind === "cms") return 0;
+        var nm = String(x.name || "") + String(x.key || "") + String(x.api || "");
+        return /CMS|m3u8|半日|SA|哔哩|Bili/i.test(nm) ? 1 : 2;
+      }
+      return rank(a) - rank(b);
+    });
+    if (!candidates.length) return null;
+    candidates = candidates.slice(0, 32);
+    var found = null;
+    function matchScore(itTitle) {
+      var nt = tbNormTitle(tbCleanSearchTitle(itTitle));
+      var nr = tbNormTitle(itTitle);
+      if (!nt) return 0;
+      if (nt === normT || nr === normT) return 3;
+      if (normT.length >= 2 && nt.length <= normT.length + 6 && nt.indexOf(normT) === 0) return 2;
+      return 0;
+    }
+    await tbPool(candidates, 8, function (cand) {
+      if (found) return Promise.resolve();
+      return (async function () {
+        try {
+          var cSite = await tbSiteContext(ctx.linkId, cand.idx);
+          if (found) return;
+          var sr = await tbWithTimeout(tbSearchSite(cSite, cSite.source, cleanT, 1).catch(function () { return { items: [] }; }), 7500, { items: [] });
+          if (found || !sr || !sr.items || !sr.items.length) return;
+          var scored = sr.items.map(function (it) { return { it: it, sc: matchScore(it.title || it.vod_name) }; }).filter(function (x) { return x.sc > 0 && (x.it.sourceId || x.it.vod_id); });
+          scored.sort(function (a, b) { return b.sc - a.sc; });
+          var hits = scored.slice(0, 3);
+          for (var hi = 0; hi < hits.length && !found; hi++) {
+            var cid = String(hits[hi].it.sourceId || hits[hi].it.vod_id);
+            var v = await tbWithTimeout(tbTryDetailOnce(cSite, cid), 13000, null);
+            if (found || !v) continue;
+            var built = tbBuildEntryFromV(v, cSite, cSite.source, cid);
+            if (built.linesCount > 0) { found = { built: built, site: cSite, rawId: cid }; break; }
+          }
+        } catch (_) {}
+      })();
+    }, function () { return !!found; });
+    return found;
+  })();
+  return await tbWithTimeout(mainWork, 22000, null);
+}
+
+async function tbResolvePushDetail(rawId, pubSource, pubId, linkId) {
+  var payload = rawId.slice(7);
+  try {
+    if (payload.indexOf("b64:") === 0) payload = tbBase64Text(payload.slice(4));
+    else payload = decodeURIComponent(payload);
+  } catch (_) {}
+  var ctx = await tbLinkContext(TvBox.linkModuleId(linkId));
+  var pushSiteQ = ctx.sites.find(function (s) { return /push/i.test(String(s.api || "") + " " + String(s.name || "")) && s.kind === "jar"; });
+  if (!pushSiteQ) return null;
+  var pSite = await tbSiteContext(linkId, pushSiteQ.idx);
+  var v = await tbTryDetailOnce(pSite, payload);
+  if (!v) return null;
+  var built = tbBuildEntryFromV(v, pSite, pubSource, pubId);
+  return { entry: built.entry, meta: built.meta, chapters: built.chapters, warning: "" };
+}
 async function tbDetail(params) {
-  var source = params.source, rawId = String(params.sourceId == null ? "" : params.sourceId);
+  params = params || {};
+  var origSource = String(params.source || "");
+  var source = origSource, rawId = String(params.sourceId == null ? "" : params.sourceId);
   var aggIdx = -1;
   if (TvBox.isLinkSource(source)) {
     var am = rawId.match(/^s(\d+):([\s\S]+)$/);
     if (!am) throw Error("无效的影视标识");
     aggIdx = Number(am[1]);
     rawId = am[2];
-    source = TVBOX_PREFIX + TvBox.linkIdOfModule(params.source) + ":" + aggIdx;
+    source = TvBox.sourceId(TvBox.linkIdOfModule(origSource), aggIdx);
   }
-  var pubSource = params.source, pubId = aggIdx >= 0 ? ("s" + aggIdx + ":" + rawId) : rawId;
-  var site = await tbSourceContext(source);
+  var pubSource = aggIdx >= 0 ? TvBox.sourceId(TvBox.linkIdOfModule(origSource), aggIdx) : source;
+  var pubId = aggIdx >= 0 ? ("s" + aggIdx + ":" + rawId) : rawId;
+  if (rawId.indexOf("msearch:") === 0) { var me = Error("该条目需通过搜索进入"); me.msearch = true; throw me; }
+
   var cacheKey = pubSource + "|" + pubId;
+  if (!params.force) {
+    var hit = TvBox.detailCache[cacheKey];
+    if (hit && hit.lines && hit.lines.length && Date.now() - hit.time < 10 * 60 * 1000) {
+      return { drama: hit.drama, chapters: (hit.chapters && hit.chapters.length && hit.chapters[0].tvboxSourceId === pubId) ? hit.chapters : tbMakeChapters(pubSource, pubId, hit.lines, 0), lines: (hit.lines || []).map(function (l) { return { name: l.name, count: l.episodes.length }; }), warning: hit.warning || "" };
+    }
+  }
+  var site = await tbSourceContext(source);
+  var p0 = TvBox.parseSourceId(source);
+  var linkId = p0 ? p0.linkId : site.linkId;
+
   if (site.kind === "hcx") {
     var detailUrl = rawId;
     if (!/^https?:\/\//i.test(detailUrl)) detailUrl = tbJoinUrl(site.baseUrl, detailUrl);
     var hd = await tbHcxDetail(site, detailUrl);
     var hLines = hd.lines, hPrimary = tbPickPrimaryLine(hLines);
-    var ordered = [hLines[hPrimary]].concat(hLines.filter(function (_, i) { return i !== hPrimary; }));
-    var perm = hLines.map(function (_, i) { return i; }); perm = [perm[hPrimary]].concat(perm.filter(function (x) { return x !== hPrimary; }));
-    // chapters encode index in the *ordered* lines array
-    var chs = hLines[hPrimary].episodes.map(function (ep, epIdx) {
-      return { id: TB_EP_PREFIX + 0 + ":" + epIdx + ":" + pubId, title: ep.name, currentEpisode: epIdx + 1, tvboxLine: 0, tvboxEp: epIdx, tvboxSourceId: pubId };
-    });
+    var ordered = hLines.length ? [hLines[hPrimary]].concat(hLines.filter(function (_, i) { return i !== hPrimary; })) : [];
+    var chs = ordered.length ? ordered[0].episodes.map(function (ep, epIdx) {
+      return { id: TB_EP_PREFIX + "0:" + epIdx + ":" + pubId, title: ep.name, currentEpisode: epIdx + 1, tvboxLine: 0, tvboxEp: epIdx, tvboxSourceId: pubId };
+    }) : [];
     var metaD = hd.meta;
     var drama = {
       id: pubSource + ":" + pubId, sourceId: pubId, title: metaD.title, name: metaD.title, cover: hd.cover,
       desc: metaD.desc, intro: metaD.desc, director: metaD.director, actors: metaD.actors,
       typeName: metaD.typeName, categoryName: metaD.typeName, remark: metaD.remark, releaseStatus: metaD.remark,
       area: metaD.area, region: metaD.area, year: metaD.year, onlineDate: metaD.year, lang: metaD.lang, score: metaD.score,
-      totalEpisode: hLines[hPrimary].episodes.length, tags: [metaD.typeName, metaD.area, metaD.year].filter(Boolean),
+      totalEpisode: ordered.length ? ordered[0].episodes.length : 0, tags: [metaD.typeName, metaD.area, metaD.year].filter(Boolean),
       channelName: "TVBOX · " + (site.linkName || "影视仓") + " · " + site.name, badge: "TVBOX", detailUrl: detailUrl, pageUrl: detailUrl
     };
-    TvBox.detailCache[cacheKey] = { time: Date.now(), lines: ordered, drama: drama, danmaku: [], lineOrder: perm, siteSource: source };
-    return { drama: drama, chapters: chs, lines: ordered.map(function (l, i) { return { name: l.name, count: l.episodes.length }; }) };
+    TvBox.detailCache[cacheKey] = { time: Date.now(), lines: ordered, drama: drama, danmaku: [], siteSource: source };
+    return { drama: drama, chapters: chs, lines: ordered.map(function (l) { return { name: l.name, count: l.episodes.length }; }) };
   }
-  var v = null, cmsBase = site.apiUrl;
-  if (site.kind === "jar" || site.kind === "js") {
-    var jd = await tbSpiderCall(site, "detail", [rawId]);
-    v = jd && jd.list && jd.list[0];
-  } else try {
-    var j = await tbFetchCms(site, { ac: "videolist", ids: rawId });
-    v = j.list && j.list[0];
-    if (!v) { var j2 = await tbFetchCms(site, { ac: "detail", ids: rawId }); v = j2.list && j2.list[0]; }
-  } catch (e) { v = null; }
+
+  if (rawId.indexOf("push://") === 0) {
+    var pr = await tbResolvePushDetail(rawId, pubSource, pubId, linkId).catch(function () { return null; });
+    if (pr) {
+      TvBox.detailCache[cacheKey] = pr.entry;
+      return { drama: pr.meta, chapters: pr.chapters, lines: pr.entry.lines.map(function (l) { return { name: l.name, count: l.episodes.length }; }) };
+    }
+  }
+
+  var v = await tbTryDetailOnce(site, rawId);
+  /* AVBox DetailViewModel：空详情重试一次。 */
   if (!v) {
-    // Some JSON APIs don't support detail queries; try cached list item.
-    var lk = TvBox.listCache[source + "|" + rawId];
-    if (lk) v = lk;
+    await new Promise(function (r) { setTimeout(r, 350); });
+    v = await tbTryDetailOnce(site, rawId);
   }
-  if (!v) throw Error("未获取到影视详情，该站点可能需要 VIP 或已失效");
-  var lines = tbCmsPlayLines(v);
-  if (!lines.length) throw Error("该影片没有可用的播放线路");
-  var primary = tbPickPrimaryLine(lines);
-  var orderedLines = [lines[primary]].concat(lines.filter(function (_, i) { return i !== primary; }));
-  var meta = tbCmsDetailMeta(v, source, site, lines, primary);
-  var cmsRaw = String(v.vod_id != null ? v.vod_id : rawId);
-  var cmsPubId = aggIdx >= 0 ? ("s" + aggIdx + ":" + cmsRaw) : cmsRaw;
-  meta.id = pubSource + ":" + cmsPubId;
-  meta.sourceId = cmsPubId;
-  meta.pageUrl = ""; meta.detailUrl = "";
-  var chapters = tbMakeChapters(pubSource, cmsPubId, lines, primary);
-  // If chapters encoded with original index, remap to ordered lines index (primary=0).
-  var danmaku = tbNormalizeDanmaku(v);
-  TvBox.detailCache[cacheKey] = { time: Date.now(), lines: orderedLines, drama: meta, danmaku: danmaku, siteSource: source };
-  return { drama: meta, chapters: chapters, lines: orderedLines.map(function (l) { return { name: l.name, count: l.episodes.length }; }) };
+  var rawTitleHint = String(params.title || (params.drama && (params.drama.title || params.drama.name)) || (v && (v.vod_name || v.name)) || "").trim();
+  var cleanTitle = tbCleanDisplayTitle((v && (v.vod_name || v.name)) || rawTitleHint, rawTitleHint);
+  if (v) {
+    var built = tbBuildEntryFromV(v, site, pubSource, pubId);
+    if (built.linesCount > 0) {
+      built.meta.title = tbCleanDisplayTitle(built.meta.title, rawTitleHint); built.meta.name = built.meta.title;
+      built.entry.drama = built.meta;
+      TvBox.detailCache[cacheKey] = built.entry;
+      return { drama: built.meta, chapters: built.chapters, lines: built.entry.lines.map(function (l) { return { name: l.name, count: l.episodes.length }; }) };
+    }
+  }
+  /* 原源无线路（含已和谐片源）：自动同名换源，清洗公告杂质标题并放宽匹配。 */
+  var fbTitle = cleanTitle || tbCleanSearchTitle(rawTitleHint);
+  var fb = fbTitle ? await tbFallbackDetail(site, fbTitle).catch(function () { return null; }) : null;
+  if (fb && fb.built) {
+    var b = fb.built;
+    var shownTitle = cleanTitle || fbTitle || b.meta.title;
+    b.meta.title = shownTitle; b.meta.name = shownTitle;
+    b.meta.id = pubSource + ":" + pubId; b.meta.sourceId = pubId;
+    b.meta.channelName = "TVBOX · " + (fb.site.linkName || "影视仓") + " · " + fb.site.name + "（已自动换源）";
+    var chsFb = tbMakeChapters(pubSource, pubId, b.entry.lines, 0);
+    b.entry.chapters = chsFb;
+    b.entry.warning = "原源暂无线路，已自动换源到「" + fb.site.name + "」同名影视";
+    b.entry.drama = b.meta;
+    TvBox.detailCache[cacheKey] = b.entry;
+    return { drama: b.meta, chapters: chsFb, lines: b.entry.lines.map(function (l) { return { name: l.name, count: l.episodes.length }; }), warning: b.entry.warning };
+  }
+  if (!v) {
+    var lk = TvBox.listCache[source + "|" + rawId];
+    if (lk && lk.vod_id) v = lk;
+  }
+  if (v) {
+    var emptyBuilt = tbBuildEntryFromV(v, site, pubSource, pubId);
+    emptyBuilt.meta.title = cleanTitle || emptyBuilt.meta.title; emptyBuilt.meta.name = emptyBuilt.meta.title;
+    emptyBuilt.entry.drama = emptyBuilt.meta;
+    emptyBuilt.entry.chapters = [];
+    /* 空线路绝不写入 10 分钟缓存，避免下次重进永远读到缓存的空详情。 */
+    return { drama: emptyBuilt.meta, chapters: [], lines: [], warning: "当前源暂无可用播放线路，可点击「同名换源」或切换其他视频源" };
+  }
+  throw Error("未获取到影视详情（当前源：" + site.name + "）");
 }
+function tbCacheDetailChapters(entry, pubId) {
+  return entry.chapters || tbMakeChapters("", pubId, entry.lines, 0);
+}
+
 function tbNormalizeDanmaku(v) {
   var raw = v && (v.vod_danmaku || v.vod_dm || v.danmaku || v.danmaku_list);
   if (!raw) return [];
@@ -2411,17 +3005,31 @@ async function tbResolve(params) {
   var m = id.match(/^tbep:(\d+):(\d+):([\s\S]+)$/);
   var lineIdx = m ? Number(m[1]) : (chapter.tvboxLine != null ? Number(chapter.tvboxLine) : 0);
   var epIdx = m ? Number(m[2]) : (chapter.tvboxEp != null ? Number(chapter.tvboxEp) : Math.max(0, Number(params.index || 1) - 1));
-  var sourceId = m ? m[3] : String(chapter.tvboxSourceId || (params.dramaId || "").replace(new RegExp("^" + source.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ":"), ""));
+  var sourceId = m ? m[3] : String(chapter.tvboxSourceId || (params.dramaId || "").replace(new RegExp("^" + String(source || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ":"), ""));
   var key = source + "|" + sourceId;
   var cached = TvBox.detailCache[key];
-  if (!cached || Date.now() - cached.time > 15 * 60 * 1000) {
-    await tbDetail({ source: source, sourceId: sourceId });
-    cached = TvBox.detailCache[key];
+  if (!cached) {
+    Object.keys(TvBox.detailCache).some(function (k) {
+      var e = TvBox.detailCache[k];
+      if (e && e.drama && (e.drama.sourceId === sourceId || e.drama.id === params.dramaId)) { cached = e; key = k; return true; }
+      return false;
+    });
+  }
+  if (!cached || Date.now() - cached.time > 20 * 60 * 1000) {
+    try { await tbDetail({ source: source, sourceId: sourceId, title: params.dramaTitle || "" }); } catch (_) {}
+    cached = TvBox.detailCache[key] || TvBox.detailCache[source + "|" + sourceId];
+    if (!cached) {
+      Object.keys(TvBox.detailCache).some(function (k) {
+        var e = TvBox.detailCache[k];
+        if (e && e.drama && (e.drama.sourceId === sourceId || e.drama.id === params.dramaId)) { cached = e; return true; }
+        return false;
+      });
+    }
   }
   if (!cached) throw Error("播放信息已过期，请返回详情重试");
+  /* 同名换源后，siteSource 指向真正持有该批线路的源（回退源或原子源）。 */
   var site = await tbSourceContext(cached.siteSource || source);
   var lines = cached.lines || [];
-  // orderedLines has primary line at index 0; variants keep stable order (primary first).
   var variants = [];
   lines.forEach(function (line, li) {
     var ep = line.episodes && line.episodes[epIdx];
@@ -2436,40 +3044,223 @@ async function tbResolve(params) {
     if (hOnly > 0) return { url: hv.url, variant: hv, lineIndex: hOnly };
     variants = [hv].concat(variants.filter(function (_, i) { return i !== hOnly; }).map(function (v) { return Object.assign({}, v, { resolvePending: true }); }));
   }
-  // 仅优先解析当前线路（默认第一条 / 用户点击的 lineIndex），其余线路在切换时再按需解析，避免同时启动多个无头浏览器导致 1-2 分钟卡顿。
   var onlyLine = (params && Number.isInteger(params.lineIndex) && params.lineIndex >= 0 && params.lineIndex < variants.length) ? params.lineIndex : -1;
   var single = onlyLine >= 0;
   var playHeaders = site.kind === "hcx" ? tbXpHeaders(site.rule) : {};
   var referer = site.baseUrl || site.apiUrl || "";
-  async function resolveOne(v) {
-    if (tbIsDirectMediaUrl(v.url)) return v;
-    if (/pan[.](quark|baidu)|alipan|aliyundrive|lanzou|115[.]com/i.test(v.url)) return v;
-    try {
-      if (site.kind === "jar" || site.kind === "js") {
-        try {
-          var jp = await tbSpiderCall(site, "play", [String(v.flag || v.name), v.url, []]);
-          var ju = String((jp && (jp.url || jp.playUrl)) || "").trim();
-          if (ju && /^https?:\/\//i.test(ju) && ju !== v.url) {
-            if (tbIsDirectMediaUrl(ju)) return Object.assign({}, v, { url: ju, playPage: v.url, resolvedBy: "jar" });
-            var jr2 = await tbResolvePlayTarget(ju, { headers: playHeaders, referer: referer }).catch(function () { return null; });
-            if (jr2 && jr2.url && jr2.url !== ju) return Object.assign({}, v, { url: jr2.url, playPage: v.url, resolvedBy: "jar+" + jr2.kind });
-            if (/pan[.](quark|baidu)|alipan|aliyundrive|lanzou|115[.]com/i.test(ju)) return Object.assign({}, v, { url: ju, resolvedBy: "jar" });
-          }
-        } catch (_) {}
+  var rootCfg = (TvBox.configCache[site.linkId] && TvBox.configCache[site.linkId].cfg) || {};
+  var vipFlags = [];
+  if (Array.isArray(rootCfg.flags)) vipFlags = vipFlags.concat(rootCfg.flags);
+  if (Array.isArray(rootCfg.parses)) rootCfg.parses.forEach(function (pb) {
+    var ex = pb && pb.ext;
+    if (typeof ex === "string" && ex.indexOf("flag") >= 0) {
+      try { var pe = tbParseLooseJson(ex); if (pe && Array.isArray(pe.flag)) vipFlags = vipFlags.concat(pe.flag); } catch (_) {}
+    }
+  });
+  function mergePlayHeaders(jp, baseH) {
+    var out = Object.assign({}, baseH || {});
+    function absorb(h) {
+      if (!h) return;
+      if (typeof h === "string") { try { h = tbParseLooseJson(h); } catch (_) { return; } }
+      if (h && typeof h === "object") for (var k in h) {
+        if (Object.prototype.hasOwnProperty.call(h, k) && h[k] != null && typeof h[k] !== "object") {
+          var key = String(k).trim(); if (key) out[key] = String(h[k]).trim();
+        }
       }
-      var rr = await tbResolvePlayTarget(v.url, { headers: playHeaders, referer: referer });
-      if (rr && rr.url && rr.url !== v.url) return Object.assign({}, v, { url: rr.url, playPage: v.url, resolvedBy: rr.kind });
-      return v;
-    } catch (_) { return v; }
+    }
+    absorb(site.header); absorb(jp && jp.header); absorb(jp && jp.headers);
+    return out;
+  }
+  function rewrite9978(u) {
+    u = String(u || "");
+    if (App.proxyBase) return u.replace(/^http:\/\/(127\.0\.0\.1|localhost):9978/i, App.proxyBase);
+    return u;
+  }
+  function mediaResult(v, ju, headers, by) {
+    var h = headers || {};
+    ju = rewrite9978(ju);
+    var m = { url: ju, playPage: v.url, resolvedBy: by || "jar", headers: h };
+    var ua = h["User-Agent"] || h["user-agent"], rf = h["Referer"] || h["referer"], ck = h["Cookie"] || h["cookie"];
+    if (ua) m.userAgent = ua;
+    if (rf) m.referer = rf;
+    if (ck) m.cookie = ck;
+    if (/\.m3u8(?:[?#]|$)/i.test(ju)) m.hls = true;
+    return Object.assign({}, v, m);
+  }
+  function isLocalProxyUrl(u) {
+    return /^http:\/\/(127\.0\.0\.1|localhost):\d+\//i.test(u) && (u.indexOf("/proxy?") >= 0 || u.indexOf("/proxy/") >= 0);
+  }
+  function extractPluginUrl(jp) {
+    var raw = jp && (jp.url !== undefined && jp.url !== null && jp.url !== "" ? jp.url : jp.playUrl);
+    if (Array.isArray(raw)) {
+      /* 如 B 站插件返回 ["清晰 480P", "http://127.0.0.1:9978/proxy?...mpd", ...]，取其中的有效 http 地址 */
+      for (var i = 0; i < raw.length; i++) {
+        var s = String(raw[i] || "").trim();
+        if (/^https?:\/\//i.test(s)) return s;
+      }
+      return "";
+    }
+    return String(raw || "").trim();
+  }
+  var lastPlayMsg = "";
+  var lastPlayPan = "";
+  function tbGuessPanLocal(text) {
+    var s = String(text || "").toLowerCase();
+    if (/quark|夸克|夸夸|myquark/.test(s)) return "quark";
+    if (/baidu|百度|b度/i.test(s)) return "baidu";
+    if (/bili|哔哩/.test(s)) return "bili";
+    if (/guangya|光鸭/.test(s)) return "guangya";
+    if (/123pan|123云|123网/.test(s)) return "pan123";
+    if (/alipan|aliyun|aliyundrive|阿里/.test(s)) return "ali";
+    if (/uc.cn|uc网盘|uc云/.test(s)) return "uc";
+    return "";
+  }
+  function makePlayError(msg, hintText) {
+    var m = String(msg || "解析播放地址失败，可切换其他线路或同名换源");
+    var er = Error(m);
+    var pan = lastPlayPan || tbGuessPanLocal(hintText || "");
+    if (pan && /登录|扫码|cookie|网盘|配置中心|授权|已失效|初始化异常|插件执行异常/i.test(m)) { er.loginRequired = true; er.panKey = pan; }
+    return er;
+  }
+  async function resolveOne(v) {
+    lastPlayMsg = ""; lastPlayPan = "";
+    var isSpiderSite = site.kind === "jar" || site.kind === "js";
+    if (tbIsDirectMediaUrl(v.url) && !isSpiderSite) return v;
+    if (!isSpiderSite && /pan[.](quark|baidu)|alipan|aliyundrive|lanzou|115[.]com/i.test(v.url)) return v;
+    try {
+      if (isSpiderSite) {
+        try {
+          var jp = await tbSpiderCall(site, "play", [String(v.flag || v.name), v.url, vipFlags]);
+          var ju = extractPluginUrl(jp);
+          var jparse = jp ? jp.parse : undefined;
+          var isParse0 = jparse === 0 || jparse === "0" || jparse === false;
+          var headers = mergePlayHeaders(jp, {});
+          if (!ju) {
+            var pmsg = jp && (jp.msg || jp.errMsg || jp.tips) ? String(jp.msg || jp.errMsg || jp.tips) : "";
+            if (pmsg) lastPlayMsg = pmsg;
+            if (pmsg && /登录|扫码|cookie|网盘|配置中心|授权/i.test(pmsg)) {
+              lastPlayPan = tbGuessPanLocal(pmsg + " " + (site.name || "") + " " + String(v.flag || "") + " " + String(v.url || "")) || lastPlayPan;
+            }
+          }
+          if (ju) {
+            if (isLocalProxyUrl(ju) || tbIsDirectMediaUrl(ju) || isParse0) {
+              return mediaResult(v, ju, headers, isParse0 ? "jar-direct" : "jar");
+            }
+            try {
+              var pr = await __tvboxNativeCall("tvbox.parse", {
+                webUrl: ju, flag: String(v.flag || v.name || ""), siteKey: site.key || site.api,
+                api: site.api, jarUrl: site.jarUrl || site.rootSpider || "", spider: site.rootSpider || "",
+                parses: rootCfg.parses || []
+              });
+              var pu = pr && pr.url ? String(pr.url).trim() : "";
+              if (pu && /^https?:\/\//i.test(pu) && !(pr.parse === 1 || pr.parse === "1")) {
+                var ph = mergePlayHeaders({ header: pr.header || pr.headers }, headers);
+                return mediaResult(v, pu, ph, "avbox-parse");
+              }
+            } catch (pe) {}
+            var jr = await tbResolvePlayTarget(ju, { headers: headers, referer: headers.Referer || headers.referer || referer }).catch(function () { return null; });
+            if (jr && jr.url && jr.url !== ju) return mediaResult(v, jr.url, headers, "jar+" + jr.kind);
+            if (/pan[.](quark|baidu)|alipan|aliyundrive|lanzou|115[.]com/i.test(ju)) return mediaResult(v, ju, headers, "jar-netdisk");
+          } else if (rootCfg.parses && rootCfg.parses.length && /^https?:\/\//i.test(String(v.url || ""))) {
+            /* AVBox PlayLoader fallback: when playerContent returns empty, feed episode URL to config parses */
+            try {
+              var pr0 = await __tvboxNativeCall("tvbox.parse", {
+                webUrl: v.url, flag: String(v.flag || v.name || ""), siteKey: site.key || site.api,
+                api: site.api, jarUrl: site.jarUrl || site.rootSpider || "", spider: site.rootSpider || "",
+                parses: rootCfg.parses
+              });
+              var pu0 = pr0 && pr0.url ? String(pr0.url).trim() : "";
+              if (pu0 && /^https?:\/\//i.test(pu0) && pu0 !== v.url && !(pr0.parse === 1 || pr0.parse === "1")) {
+                return mediaResult(v, pu0, mergePlayHeaders({ header: pr0.header || pr0.headers }, headers), "cfg-parse-fallback");
+              }
+            } catch (_) {}
+          }
+        } catch (pe2) {
+          lastPlayMsg = String(pe2 && pe2.message || pe2 || lastPlayMsg);
+          var ctxPan = tbGuessPanLocal(String(v.flag || "") + " " + String(v.name || "") + " " + String(site.name || "") + " " + String(v.url || ""));
+          if (/merge\.r\.T|NoClassDefFoundError|ExceptionInInitializerError|AlertDialog|插件类初始化异常|BadTokenException|Looper/i.test(lastPlayMsg)) {
+            lastPlayPan = ctxPan || lastPlayPan || "quark";
+            var _pt0 = (PanQrMetaUi[lastPlayPan] && PanQrMetaUi[lastPlayPan].title) || "网盘";
+            lastPlayMsg = _pt0 + "资源需要在插件环境内登录授权（插件弹窗组件未能在此环境直接弹出），请扫码登录" + _pt0 + "后自动播放";
+          }
+          if (ctxPan && /超时|timeout/i.test(lastPlayMsg)) {
+            lastPlayPan = ctxPan;
+            var pTitle = (PanQrMetaUi[ctxPan] && PanQrMetaUi[ctxPan].title) || "网盘";
+            lastPlayMsg = pTitle + "解析超时：网盘 Cookie 未配置或已失效，请先扫码登录网盘（登录成功后将自动重新解析播放）";
+          }
+        }
+      }
+      /* 若原剧集值本身不是 http 地址（如网盘哈希 id），绝不拿哈希串充当媒体 URL 播放。 */
+      if (!/^https?:\/\//i.test(String(v.url || ""))) {
+        throw makePlayError(lastPlayMsg || "该线路未解析出播放地址，网盘源可能需先在配置中心设置 Cookie", v.url + " " + (site.name || ""));
+      }
+      var baseHeaders = mergePlayHeaders(null, {});
+      var rr = await tbResolvePlayTarget(v.url, { headers: baseHeaders, referer: baseHeaders.Referer || baseHeaders.referer || referer });
+      if (rr && rr.url && rr.url !== v.url) return mediaResult(v, rr.url, baseHeaders, rr.kind);
+      if (lastPlayMsg) throw makePlayError(lastPlayMsg, v.flag + ' ' + v.url);
+      return mediaResult(v, v.url, baseHeaders, "origin");
+    } catch (err) {
+      if (err && err.loginRequired) throw err;
+      if (lastPlayPan && lastPlayMsg && /未配置|未登录|扫码登录|已失效/.test(lastPlayMsg)) throw makePlayError(lastPlayMsg, v.flag + " " + lastPlayMsg);
+      if (isSpiderSite && !/^https?:\/\//i.test(String(v.url || ""))) throw makePlayError(err && err.message || lastPlayMsg, v.url);
+      if (lastPlayMsg) throw makePlayError(lastPlayMsg, v.flag + " " + lastPlayMsg);
+      throw err;
+    }
+  }
+  async function resolveChecked(v) {
+    var r = await resolveOne(v);
+    if (site.kind === "jar" || site.kind === "js") {
+      var u = String(r && r.url || "");
+      var okU = /^https?:\/\//i.test(u) && (isLocalProxyUrl(u) || tbIsDirectMediaUrl(u) || u !== v.url || tbIsDirectMediaUrl(u));
+      if (!okU && !/^https?:\/\//i.test(String(v.url || ""))) throw makePlayError(lastPlayMsg || "解析播放地址失败，可切换其他线路或同名换源", v.url);
+      if (u === String(v.url) && !tbIsDirectMediaUrl(u) && lastPlayMsg) throw makePlayError(lastPlayMsg, v.url);
+    }
+    return r;
+  }
+  variants.forEach(function (vv, vi) { vv.srcLineIndex = vi; });
+  function panMatchIdx(panKey) {
+    var pk = String(panKey || "").toLowerCase();
+    if (!pk) return [];
+    var re = pk === "quark" ? /夸|quark|myquark/i : pk === "baidu" ? /百度|b度|baidu/i : pk === "uc" ? /uc网盘|uc盘|uc云|UC/i : pk === "ali" ? /阿里|alipan|aliyun/i : pk === "guangya" ? /光鸭|guangya/i : pk === "pan123" ? /123/i : null;
+    if (!re) return [];
+    var out = [];
+    variants.forEach(function (vv, vi) { if (re.test(String(vv.flag || "") + " " + String(vv.name || ""))) out.push(vi); });
+    return out;
   }
   if (single) {
-    var chosen = await resolveOne(variants[onlyLine]);
-    return { url: chosen.url, variant: chosen, lineIndex: onlyLine };
+    var chosen = await resolveChecked(variants[onlyLine]);
+    chosen.srcLineIndex = onlyLine;
+    return { url: chosen.url, variant: chosen, lineIndex: onlyLine, headers: chosen.headers || {}, userAgent: chosen.userAgent || "", referer: chosen.referer || "", cookie: chosen.cookie || "" };
   }
-  var primary = await resolveOne(variants[0]);
+  var prefIdxs = panMatchIdx(params.preferPan);
+  var order = prefIdxs.concat(variants.map(function (_, i) { return i; }).filter(function (i) { return prefIdxs.indexOf(i) < 0; }));
+  var primary = null, primaryIdx = 0, loginErrs = {}, firstLoginErr = null, lastTryErr = null, triedN = 0;
+  for (var oi = 0; oi < order.length && triedN < 6; oi++) {
+    var candIdx = order[oi];
+    triedN++;
+    try {
+      primary = await resolveChecked(variants[candIdx]);
+      primaryIdx = candIdx;
+      break;
+    } catch (tryErr) {
+      lastTryErr = tryErr;
+      if (tryErr && tryErr.loginRequired) {
+        if (!firstLoginErr) firstLoginErr = tryErr;
+        if (!loginErrs[tryErr.panKey || "other"]) loginErrs[tryErr.panKey || "other"] = tryErr;
+        continue;
+      }
+      continue;
+    }
+  }
+  if (!primary) {
+    if (params.preferPan && loginErrs[params.preferPan]) throw loginErrs[params.preferPan];
+    if (prefIdxs.length && firstLoginErr && params.preferPan) throw firstLoginErr;
+    throw (firstLoginErr || lastTryErr || Error("所有线路均解析失败"));
+  }
+  primary.srcLineIndex = primaryIdx;
   var outVars = [primary];
-  for (var vi = 1; vi < variants.length; vi++) outVars.push(Object.assign({}, variants[vi], { resolvePending: true }));
-  return { url: primary.url, variants: outVars };
+  variants.forEach(function (vv, vi) { if (vi !== primaryIdx) outVars.push(Object.assign({}, vv, { resolvePending: true })); });
+  return { url: primary.url, variants: outVars, headers: primary.headers || {}, userAgent: primary.userAgent || "", referer: primary.referer || "", cookie: primary.cookie || "" };
 }
 function tbCover(params) {
   var d = params.drama || {};
@@ -2482,6 +3273,675 @@ function tbDanmakuFetch(params) {
   var cached = TvBox.detailCache[source + "|" + sourceId];
   return cached && Array.isArray(cached.danmaku) ? cached.danmaku : [];
 }
+
+/* ================= AVBox VodCardAction 1:1 卡片点击分流 ================= */
+async function tbOpenActionWeb(url, cookie, panKey, cookieRules, watchGroups, titleText) {
+  url = String(url || "").trim();
+  if (App.proxyBase) url = url.replace(/^http:\/\/(127\.0\.0\.1|localhost):9978/i, App.proxyBase);
+  if (!/^https?:\/\//i.test(url)) { toast("无法打开的地址：" + url.slice(0, 60)); return false; }
+  var pan = panKey || "";
+  var watch = [];
+  if (watchGroups && Array.isArray(watchGroups)) watch = watchGroups;
+  else if (Array.isArray(cookie)) watch = cookie;
+  else if (cookieRules && Array.isArray(cookieRules)) watch = cookieRules;
+  for (var i = 0; i < watch.length; i++) {
+    var wu = watch[i] && watch[i].url;
+    if (wu && !pan) {
+      if (/quark\.cn/i.test(wu)) pan = "quark";
+      else if (/uc\.cn/i.test(wu)) pan = "uc";
+      else if (/baidu\.com/i.test(wu)) pan = "baidu";
+      else if (/bilibili\.com/i.test(wu)) pan = "bili";
+      else if (/alipan|aliyundrive/i.test(wu)) pan = "ali";
+      else if (/123pan/i.test(wu)) pan = "pan123";
+    }
+  }
+  if (!pan) {
+    if (/quark\.cn/i.test(url)) pan = "quark";
+    else if (/uc\.cn/i.test(url)) pan = "uc";
+    else if (/baidu\.com/i.test(url)) pan = "baidu";
+    else if (/bilibili\.com/i.test(url)) pan = "bili";
+    else if (/alipan|aliyundrive/i.test(url)) pan = "ali";
+    else if (/123pan/i.test(url)) pan = "pan123";
+  }
+  var checkUrls = [];
+  if (pan === "quark") checkUrls = ["https://pan.quark.cn/", "https://uop.quark.cn/"];
+  else if (pan === "uc") checkUrls = ["https://drive.uc.cn/", "https://uop.quark.cn/"];
+  else if (pan === "baidu") checkUrls = ["https://pan.baidu.com/", "https://passport.baidu.com/"];
+  else if (pan === "bili") checkUrls = ["https://www.bilibili.com/", "https://passport.bilibili.com/"];
+  else if (pan === "ali") checkUrls = ["https://www.alipan.com/", "https://www.aliyundrive.com/"];
+  else if (pan === "pan123") checkUrls = ["https://www.123pan.com/"];
+  else if (pan === "guangya") checkUrls = ["https://www.guangyapan.com/"];
+  for (var j = 0; j < watch.length; j++) {
+    var wUrl = watch[j] && watch[j].url;
+    if (wUrl && checkUrls.indexOf(wUrl) < 0) checkUrls.push(wUrl);
+  }
+  var cookieStr = typeof cookie === "string" ? cookie : "";
+  var res = null;
+  try {
+    res = await __tvboxNativeCall("device.webDialog", { url: url, title: titleText || "APP 授权登录", pan: pan, cookie: cookieStr, checkUrls: checkUrls, watch: watch });
+  } catch (e) {
+    try { await __tvboxNativeCall("device.openExternal", { url: url }); toast("已在外部浏览器打开授权页"); } catch (e2) { toast("无法打开网页"); }
+    return false;
+  }
+  if (res && res.cookie && String(res.cookie).length >= 6 && String(res.cookie).indexOf("=") >= 0) {
+    var ck = String(res.cookie);
+    var savePan = pan;
+    if (!savePan) {
+      if (/kps=|__kps=/.test(ck)) savePan = "quark";
+      else if (/BDUSS=/.test(ck)) savePan = "baidu";
+      else if (/SESSDATA=/.test(ck)) savePan = "bili";
+    }
+    if (savePan) {
+      try {
+        var sr = await panQrNative({ op: "save", pan: savePan, cookie: ck });
+        if (sr && sr.saved) {
+          toast(((PanQrMetaUi[savePan] || {}).title || "网盘") + " 登录成功，Cookie 已自动保存！");
+          Events.fire("tvboxRefreshList", {});
+          Events.fire("accountLoggedIn", { pan: savePan });
+          return true;
+        }
+      } catch (e3) { toast("保存授权 Cookie 失败：" + (e3 && e3.message || e3)); }
+    } else if (ck.length >= 6) {
+      toast("已获取网页登录 Cookie");
+      Events.fire("tvboxRefreshList", {});
+      return true;
+    }
+  }
+  return false;
+}
+function tbPanActionTarget(actionStr, hintText) {
+  var a = String(actionStr || "").trim();
+  var h = String(hintText || "").trim();
+  var both = a + " " + h;
+  if (/^del/i.test(a) || /清除|删除/i.test(both) && /Cookie|cookie|登录/i.test(both)) {
+    if (/quark|夸克/i.test(both)) return { pan: "quark", clear: true };
+    if (/baidu|百度/i.test(both)) return { pan: "baidu", clear: true };
+    if (/guangya|光鸭/i.test(both)) return { pan: "guangya", clear: true };
+    if (/uc/i.test(a) || /UC网盘|UC云盘/.test(h)) return { pan: "uc", clear: true };
+    if (/bili|哔哩|B站/i.test(both)) return { pan: "bili", clear: true };
+    if (/ali|阿里/i.test(both)) return { pan: "ali", clear: true };
+    if (/123/.test(both)) return { pan: "pan123", clear: true };
+  }
+  if (/quark|夸克/i.test(both)) return { pan: "quark" };
+  if (/baidu|百度/i.test(both)) return { pan: "baidu" };
+  if (/guangya|光鸭/i.test(both)) return { pan: "guangya" };
+  if (/bili|哔哩|B站/i.test(both)) return { pan: "bili" };
+  if (/alidrive|aliyun|alipan|阿里/i.test(both)) return { pan: "ali" };
+  if (/123pan|123云|123盘/i.test(both)) return { pan: "pan123" };
+  if (/^adduc$/i.test(a) || /(^|[^a-z])uc([^a-z]|$)/i.test(a) || /UC网盘|UC云盘|UC登录/i.test(h)) return { pan: "uc" };
+  return null;
+}
+function tbDecodeWebpage(raw) {
+  var s = String(raw || "").trim();
+  if (/^https?:\/\//i.test(s)) return s;
+  try {
+    var b = s.replace(/-/g, "+").replace(/_/g, "/");
+    while (b.length % 4) b += "=";
+    var dec = decodeURIComponent(escape(atob(b)));
+    if (/^https?:\/\//i.test(dec)) return dec;
+    var dec2 = atob(b);
+    if (/^https?:\/\//i.test(dec2)) return dec2;
+  } catch (_) {}
+  return s;
+}
+
+function tbShowPluginQrModal(panName, msgText, qrSrc) {
+  var body = el('<div class="pan-qr-wrap"></div>');
+  var sh = sheet({ title: (panName || "扫码登录") + " · 插件授权", body: body, center: true, unanchored: true });
+  body.innerHTML = '<div class="pan-qr-card"><div class="pan-qr-status-row"><span class="pan-qr-badge is-waiting">等待扫码</span></div>' +
+    '<div class="pan-qr-box"><img class="pan-qr-img" alt="插件登录二维码" src="' + esc(qrSrc) + '" style="display:block;max-width:260px;width:100%"/></div>' +
+    '<div class="pan-qr-hint">' + esc(msgText || "请使用对应官方 APP 扫码并在手机上确认登录") + '</div>' +
+    '<div class="pan-qr-actions"><button type="button" class="btn" data-f="closeQr">完成</button></div></div>';
+  var cb = body.querySelector('[data-f="closeQr"]');
+  if (cb) cb.onclick = function () { sh.close(); Events.fire("accountLoggedIn", { pan: "" }); Events.fire("tvboxRefreshList", {}); };
+  return sh;
+}
+async function tbRunSpiderAction(site, actionStr, card) {
+  actionStr = String(actionStr || "");
+  card = card || {};
+  var hint = String(card.title || card.name || card.remark || card.typeName || "") + " " + actionStr;
+  if (!actionStr && !hint.trim()) return;
+  var panTarget = tbPanActionTarget(actionStr, hint);
+  if (panTarget && panTarget.clear) {
+    try { await __tvboxNativeCall("tvbox.panLogin", { op: "clear", pan: panTarget.pan }); } catch (_) {}
+    try { await tbSpiderCall(site, "action", [actionStr]); } catch (_) {}
+    toast("已清除 " + (PanQrMetaUi[panTarget.pan] || {}).title + " Cookie");
+    Events.fire("tvboxRefreshList", {});
+    return;
+  }
+  /* 1:1 AVBox: run spider.action first, then handle returned web/msg/qrcode */
+  var isPanSettingCard = /设置|Cookie|cookie|登录|授权|网盘/.test(hint);
+  if (actionStr.indexOf("webpage:") === 0) {
+    var uPage = tbDecodeWebpage(actionStr.slice(8));
+    await tbOpenActionWeb(uPage, "", panTarget ? panTarget.pan : "");
+    return;
+  }
+  /* 网盘设置卡也优先走插件 action（AVBox 原生行为），仅 action 无结果时回退面板 */
+  var openedWeb = false, showedQr = false;
+  try {
+    if (panTarget) toast("正在请求插件授权页…", 1800);
+    var raw = await tbWithTimeout(tbSpiderCall(site, "action", [actionStr]), 14000, null);
+    var res = raw;
+    if (typeof res === "string") {
+      var st = res.trim();
+      if (st.indexOf("http") === 0) res = { web: { url: st } };
+      else { try { res = tbParseLooseJson(st); } catch (_) { res = { raw: st }; } }
+    }
+    if (res && typeof res === "object") {
+      var msg = res.msg != null && res.msg !== "" ? res.msg : (res.message != null && res.message !== "" ? res.message : "");
+      if (!msg && typeof res.raw === "string" && res.raw.indexOf("http") !== 0) msg = res.raw;
+      var qrRaw = res.qrDataUrl || res.qrcode || res.qrCode || res.qr || res.qrUrl || res.qrImage || "";
+      if (typeof qrRaw === "string" && qrRaw.trim()) {
+        qrRaw = qrRaw.trim();
+        var qrSrc = "";
+        if (/^data:image\//i.test(qrRaw) || /^https?:\/\//i.test(qrRaw)) qrSrc = qrRaw;
+        else if (/^[A-Za-z0-9+/=\r\n]{200,}$/.test(qrRaw) && qrRaw.length < 200000) qrSrc = "data:image/png;base64," + qrRaw.replace(/\s+/g, "");
+        if (qrSrc) { tbShowPluginQrModal((panTarget && (PanQrMetaUi[panTarget.pan] || {}).title) || "扫码登录", msg, qrSrc); showedQr = true; }
+      }
+      if (msg && msg !== res.raw) toast(String(msg), 3500);
+      else if (msg && !panTarget) toast(String(msg), 3500);
+      var web = res.web && typeof res.web === "object" ? res.web : (typeof res.web === "string" ? { url: res.web } : null);
+      if (!web && typeof res.url === "string" && /^https?:\/\//i.test(res.url)) web = { url: res.url };
+      if (!web && typeof res.raw === "string" && /^https?:\/\/\S+$/i.test(res.raw.trim())) web = { url: res.raw.trim() };
+      if (web && web.url) {
+        var u = tbDecodeWebpage(String(web.url));
+        openedWeb = true;
+        var wRules = Array.isArray(web.cookie) ? web.cookie : [];
+        var ckStrArg = typeof web.cookie === "string" ? web.cookie : "";
+        var modeTitle = web.mode === "qr" || web.mode === "qrcode" ? "扫码授权登录" : (web.mode ? ("授权登录 - " + web.mode) : "插件网盘授权");
+        var savedOk = await tbOpenActionWeb(u, ckStrArg, (web.pan || (panTarget && panTarget.pan) || ""), null, wRules, modeTitle);
+        if (savedOk) { Events.fire("tvboxRefreshList", {}); Events.fire("accountLoggedIn", { pan: web.pan || (panTarget && panTarget.pan) || "" }); }
+      }
+      /* AVBox parity: empty/null action result still refreshes folder list silently */
+      var qList = Array.isArray(res.list) ? res.list : (res.data && Array.isArray(res.data.list) ? res.data.list : null);
+      if (qList && qList.length) {
+        openedWeb = true;
+        var qBox = el('<div class="pa2-plugin-cards" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;padding:8px 2px"></div>');
+        qList.slice(0, 24).forEach(function (it) {
+          var pic = it.pic || it.poster || it.img || "";
+          var card = el('<div style="background:var(--surface-1,#fff);border:1px solid rgba(0,0,0,.06);border-radius:14px;padding:10px;text-align:center;cursor:pointer">' +
+            (pic ? '<img src="' + esc(pic) + '" style="width:100%;aspect-ratio:1;object-fit:contain;border-radius:10px;background:#fff"/>' : '') +
+            '<div style="margin-top:8px;font-size:13px;font-weight:600;color:#222">' + esc(it.name || it.title || hint) + '</div></div>');
+          card.onclick = function () { if (it.action) tbRunSpiderAction({ site: site, action: it.action, title: it.name || it.title }); };
+          qBox.appendChild(card);
+        });
+        sheet({ title: hint || "插件扫码授权", body: qBox, center: true, wide: true });
+      }
+      if (!showedQr && !openedWeb && !msg) {
+        if (panTarget && typeof openPanQrLoginModal === "function") openPanQrLoginModal(panTarget.pan, { site: site, action: actionStr });
+        else toast("已执行插件操作");
+      }
+    } else if (panTarget && typeof openPanQrLoginModal === "function") {
+      openPanQrLoginModal(panTarget.pan, { site: site, action: actionStr });
+    } else if (isPanSettingCard && typeof openPanCenterModal === "function") {
+      openPanCenterModal({ site: site });
+    }
+  } catch (e) {
+    if (panTarget && typeof openPanQrLoginModal === "function") {
+      openPanQrLoginModal(panTarget.pan, { site: site, action: actionStr });
+      return;
+    }
+    toast("操作未完成：" + (e && e.message || e));
+  }
+  setTimeout(function () { Events.fire("tvboxRefreshList", {}); }, 1200);
+}
+
+function tbCardIdentity(d, source) {
+  d = d || {};
+  source = String(source || d.source || "");
+  var rawId = d.sourceId != null && d.sourceId !== "" ? String(d.sourceId) : String(d.id || "");
+  var linkId = "", siteIdx = -1;
+  var tp = TvBox.parseSourceId(source);
+  if (tp) { linkId = tp.linkId; if (tp.idx >= 0) siteIdx = tp.idx; }
+  var aggM = rawId.match(/^s(\d+):([\s\S]+)$/);
+  if (aggM) { siteIdx = Number(aggM[1]); rawId = aggM[2]; }
+  if (tp && !tp.link) {
+    var own = TvBox.sourceId(tp.linkId, tp.idx) + ":";
+    if (rawId.indexOf(own) === 0) rawId = rawId.slice(own.length);
+  }
+  var siteSource = siteIdx >= 0 && linkId ? TvBox.sourceId(linkId, siteIdx) : (tp && !tp.link ? source : "");
+  if (siteSource && rawId.indexOf(siteSource + ":") === 0) rawId = rawId.slice(siteSource.length + 1);
+  return { source: source, linkId: linkId, siteIdx: siteIdx, siteSource: siteSource, rawId: rawId };
+}
+async function tbOpenCard(d, source) {
+  d = d || {};
+  source = String(source || d.source || "");
+  var tag0 = String(d.tag || "");
+  var rawPre = String(d.id || d.vod_id || d.sourceId || "");
+  var isSearchish = tag0 === "search" || d.search === true || /^msearch:/i.test(rawPre) || /^msearch:/i.test(String(d.action || "")) || (!d.action && /^(搜索|搜片|查找|search)$/i.test(String(d.title || d.name || "").trim()));
+  if (!source && !isSearchish && !d.action && tag0 !== "folder") return false;
+  if (source && window.TvBox && !TvBox.isTvBoxSource(source) && !isSearchish && !d.action && tag0 !== "folder") return false;
+  var idn = tbCardIdentity(d, source);
+  var action = d.action != null ? String(d.action) : "";
+  var tag = String(d.tag || "");
+  if (!action && (tag === "baseset" || tag === "setting")) action = idn.rawId;
+  var titleHint = String(d.title || d.name || "") + " " + String(d.remark || "") + " " + String(d.subtitle || "");
+  var cardPan = tbPanActionTarget(action, titleHint);
+  if (cardPan && (action || /设置|Cookie|登录|授权/i.test(titleHint))) {
+    if (!idn.siteSource) { if (typeof openPanQrLoginModal === "function") openPanQrLoginModal(cardPan.pan, {}); return true; }
+    var pCtx = await tbSiteContext(idn.linkId, idn.siteIdx).catch(function () { return null; });
+    if (cardPan.clear || !action) {
+      if (cardPan.clear) { await tbRunSpiderAction(pCtx || {}, action || idn.rawId, d); return true; }
+    }
+    if (typeof openPanQrLoginModal === "function" && (cardPan.clear || /设置|Cookie|登录|授权|baseset|0|quark|uc|baidu|ali|123|guangya|bili/i.test(action + titleHint))) {
+      if (cardPan.clear) {
+        await panQrNative({ op: "clear", pan: cardPan.pan });
+        toast("已清除该网盘 Cookie");
+        Events.fire("tvboxRefreshList", {});
+      }
+      openPanQrLoginModal(cardPan.pan, { site: pCtx, action: action });
+      return true;
+    }
+  }
+  /* 0) 搜索入口（tag=search / msearch: / 标题为搜索） -> 直接进搜索页 */
+  if (isSearchish || /^search[:：]/i.test(action)) {
+    var kw0 = String(d.searchKey || d.keyword || d.query || (isSearchish && String(d.title||"").trim() !== "搜索" ? (d.title||d.name) : "") || rawPre || "").replace(/^msearch:/i, "").replace(/^search[:：]/i, "").trim();
+    if (kw0 && kw0 !== "搜索" && tag0 !== "search" && d.search !== true) {
+      Router.push("search", { query: kw0, source: idn.siteSource || undefined });
+    } else {
+      Router.push("search", { source: idn.siteSource || undefined });
+    }
+    return true;
+  }
+  /* 1) action 非空 -> 直接执行插件 action（网盘 Cookie/扫码登录等原生弹窗） */
+  if (action) {
+    if (!idn.siteSource) { toast("该操作卡片缺少所属子源"); return true; }
+    var sCtx = await tbSiteContext(idn.linkId, idn.siteIdx).catch(function () { return null; });
+    if (!sCtx) { toast("插件站点未就绪，请稍后重试"); return true; }
+    await tbRunSpiderAction(sCtx, action, d);
+    return true;
+  }
+  /* 2) tag == "folder" -> 分类下钻列表（不是影视详情页） */
+  if (tag === "folder") {
+    if (!idn.siteSource) { toast("无法定位该目录所属子源"); return true; }
+    Router.push("folder", { source: idn.siteSource, folderId: idn.rawId, title: d.title || d.name || "分类列表" });
+    return true;
+  }
+  /* 3) 非仅搜索源（indexs != 1）且 id 不以 msearch: 开头 -> 影视详情页 */
+  var flags = idn.linkId && idn.siteIdx >= 0 ? TvBox.siteFlagsSync(idn.linkId, idn.siteIdx) : { indexs: 0 };
+  var isSearchOnly = !idn.siteSource || flags.indexs === 1;
+  var hasOpenable = !!idn.rawId && idn.rawId.indexOf("msearch:") !== 0;
+  if (!isSearchOnly && hasOpenable) {
+    var pubId = idn.siteSource === source ? idn.rawId : idn.rawId;
+    if (TvBox.isLinkSource(source) && idn.siteSource) {
+      /* 进入详情页统一使用具体子源 id，保证播放解析缓存键一致 */
+      Router.push("detail", { source: idn.siteSource, sourceId: idn.rawId, drama: Object.assign({}, d, { id: idn.siteSource + ":" + idn.rawId, sourceId: idn.rawId }), title: d.title || d.name || "" });
+    } else {
+      var plain = idn.rawId;
+      Router.push("detail", { source: idn.siteSource || source, sourceId: plain, drama: Object.assign({}, d, { id: (idn.siteSource || source) + ":" + plain, sourceId: plain }), title: d.title || d.name || "" });
+    }
+    return true;
+  }
+  /* 4) 其余（indexs==1 豆瓣推荐、vod_id 以 msearch: 开头等） -> 跳转搜索页并自动搜索片名 */
+  var kw = String(d.title || d.name || idn.rawId || "").trim();
+  if (!kw) { toast("暂无可搜索的影视名称"); return true; }
+  var sSource = idn.siteSource || "";
+  if (sSource && flags.searchable === false) sSource = "";
+  Router.push("search", { query: kw, source: sSource || undefined });
+  return true;
+}
+TvBox.openCard = tbOpenCard;
+window.tbOpenCard = tbOpenCard;
+
+
+/* ================= Host Liquid-Glass QR Login Modal (never uses plugin AlertDialog) ================= */
+var PanQrMetaUi = {
+  quark: { title: "夸克网盘", app: "夸克浏览器 / 夸克APP", ph: "kps=...; sign=...（可直接粘贴整段 Cookie）", supportsQr: true },
+  uc: { title: "UC网盘", app: "UC浏览器", ph: "kps=...; sign=...", supportsQr: true },
+  baidu: { title: "百度网盘", app: "百度网盘APP", ph: "BDUSS=...; STOKEN=...（或只粘贴纯 BDUSS 值）", supportsQr: true },
+  bili: { title: "哔哩哔哩", app: "哔哩哔哩APP", ph: "SESSDATA=...; bili_jct=...; DedeUserID=...", supportsQr: true },
+  guangya: { title: "光鸭云盘", app: "光鸭云盘APP", ph: "粘贴光鸭云盘 Cookie / Token", supportsQr: false },
+  ali: { title: "阿里云盘", app: "阿里云盘APP", ph: "粘贴 refresh_token（可带 token= 前缀）", supportsQr: false },
+  pan123: { title: "123云盘", app: "123云盘APP", ph: "粘贴 123云盘 Cookie / Token", supportsQr: false }
+};
+function panLocalCookie(pan) { try { return localStorage.getItem("umovie_pan_cookie_" + pan) || ""; } catch (_) { return ""; } }
+async function panQrNative(body) {
+  try {
+    return await __tvboxNativeCall("tvbox.panLogin", body);
+  } catch (e) {
+    var op = String(body && body.op || "");
+    var pan = String(body && body.pan || "quark").toLowerCase();
+    if (op === "save") {
+      var val = String(body.cookie || "").trim();
+      if (val.length < 4) throw e;
+      try { localStorage.setItem("umovie_pan_cookie_" + pan, val); } catch (_) {}
+      try { Settings.set("panCookieLocal:" + pan, val); } catch (_) {}
+      return { ok: true, saved: true, local: true };
+    }
+    if (op === "clear") {
+      try { localStorage.removeItem("umovie_pan_cookie_" + pan); } catch (_) {}
+      try { Settings.set("panCookieLocal:" + pan, ""); } catch (_) {}
+      return { ok: true, cleared: true };
+    }
+    if (op === "status") {
+      var saved = panLocalCookie(pan) || String(Settings.get("panCookieLocal:" + pan, "") || "");
+      var obj = { configured: saved.length >= 4, preview: saved ? (saved.slice(0, 10) + "…" + saved.slice(-4)) : "" };
+      var pans = {}; pans[pan] = obj;
+      return { pans: pans };
+    }
+    if (op === "cancel" || op === "poll") return { status: "error", message: "当前平台不支持插件扫码会话" };
+    throw e;
+  }
+}
+var PAN_AUTH_URLS = {
+  quark: "https://pan.quark.cn/",
+  uc: "https://drive.uc.cn/",
+  baidu: "https://pan.baidu.com/wap/home",
+  bili: "https://passport.bilibili.com/login",
+  ali: "https://www.alipan.com/drive/home",
+  guangya: "https://www.guangyapan.com/",
+  pan123: "https://www.123pan.com/"
+};
+
+function dismissNoticeModals() {
+  try {
+    var root = document.getElementById("overlay-root"); if (!root) return;
+    Array.prototype.slice.call(root.querySelectorAll(".sheet, .ymv3-panel, [class*='modal'], [class*='dialog']")).forEach(function (pn) {
+      var tx = pn.textContent || "";
+      if (tx.indexOf("软件公告") >= 0 && tx.indexOf("网盘账号与 Cookie") < 0) {
+        var btns = pn.querySelectorAll("button");
+        for (var i = 0; i < btns.length; i++) { var bt = (btns[i].textContent || "").trim(); if (/^(我知道了|关闭|×|✕)$/.test(bt)) { btns[i].click(); return; } }
+      }
+    });
+  } catch (_) {}
+}
+function promotePanSheet(sh) {
+  dismissNoticeModals();
+  try {
+    var ov = document.getElementById("overlay-root");
+    if (sh && sh.root && ov) {
+      var mask = sh.root.previousElementSibling;
+      if (mask && mask !== ov && /mask|backdrop/i.test(String(mask.className || ""))) { mask.style.zIndex = "99990"; ov.appendChild(mask); }
+      sh.root.style.zIndex = "99991";
+      ov.appendChild(sh.root);
+    }
+  } catch (_) {}
+  var gTimer = setInterval(dismissNoticeModals, 800);
+  return function stopGuard() { clearInterval(gTimer); };
+}
+async function openPanQrLoginModal(panKey, opts) {
+  opts = opts || {};
+  var curPan = String(panKey || "quark").toLowerCase();
+  if (!PanQrMetaUi[curPan]) curPan = "quark";
+  var body = el('<div class="pan-auth-v2"></div>');
+  var sh = sheet({ title: "网盘账号与 Cookie 登录", body: body, center: true, unanchored: true, wide: true });
+  var stopGuard = promotePanSheet(sh);
+  var sessionId = "", pollTimer = 0, closed = false;
+  var tab = "qr"; /* "qr" or "manual" */
+
+  function cleanup() {
+    if (closed) return;
+    stopGuard();
+    closed = true;
+    clearInterval(pollTimer); pollTimer = 0;
+    if (sessionId) panQrNative({ op: "cancel", sessionId: sessionId }).catch(function () {});
+    sessionId = "";
+  }
+  var origClose = sh.close;
+  sh.close = function () { cleanup(); return origClose.apply(sh, arguments); };
+  if (typeof MutationObserver === "function") {
+    try {
+      var mo = new MutationObserver(function () { if (!body.isConnected) { cleanup(); try { mo.disconnect(); } catch (_) {} } });
+      mo.observe(document.getElementById("overlay-root") || document.body, { childList: true, subtree: true });
+    } catch (_) {}
+  }
+  var closedWatch = setInterval(function () { if (!body.isConnected) { clearInterval(closedWatch); cleanup(); } }, 700);
+
+  var panKeys = Object.keys(PanQrMetaUi);
+  function statusOfAll() {
+    return panQrNative({ op: "status" }).then(function (st) { return (st && st.pans) || {}; }).catch(function () { return {}; });
+  }
+
+  async function render() {
+    var meta = PanQrMetaUi[curPan];
+    clearInterval(pollTimer); pollTimer = 0;
+    var html = '<div class="pa2-tabs">' + panKeys.map(function (k) {
+      var m = PanQrMetaUi[k];
+      return '<button type="button" class="pa2-tab' + (k === curPan ? " active" : "") + '" data-pan="' + k + '"><span class="pa2-dot" data-dot="' + k + '"></span>' + esc(m.title.replace("网盘", "").replace("云盘", "云")) + '</button>';
+    }).join("") + '</div>' +
+    '<div class="pa2-head-row">' +
+      '<div><div class="pa2-title">' + esc(meta.title) + '</div><div class="pa2-sub">推荐 APP：' + esc(meta.app) + ' · 登录成功后自动保存并应用到插件解析</div></div>' +
+      '<div class="pa2-cur-state" data-f="saved">查询状态中…</div>' +
+    '</div>' +
+    '<div class="pa2-switch-bar">' +
+      '<button type="button" class="pa2-sw' + (tab === "qr" ? " active" : "") + '" data-sw="qr">扫码登录</button>' +
+      '<button type="button" class="pa2-sw' + (tab === "manual" ? " active" : "") + '" data-sw="manual">手动输入</button>' +
+      '<button type="button" class="pa2-sw-auth" data-f="quickAuth">APP 授权一键登录</button>' +
+    '</div>' +
+    '<div class="pa2-stage" data-f="stage"></div>' +
+    '<div class="pa2-foot">支持夸克 / UC / 百度 / B站 直接扫码；其他网盘点「APP 授权」或「手动输入 → APP 授权」在网页里扫码即自动获取 Cookie。' +
+      ' <a href="javascript:void(0)" data-f="allPans" class="pa2-link">查看全部网盘登录状态 ›</a></div>';
+
+    body.innerHTML = html;
+    var $q = function (n) { return body.querySelector('[data-f="' + n + '"]'); };
+
+    body.querySelectorAll(".pa2-tab").forEach(function (btn) {
+      btn.onclick = function () { curPan = btn.getAttribute("data-pan"); tab = "qr"; render(); };
+    });
+    body.querySelectorAll("[data-sw]").forEach(function (btn) {
+      btn.onclick = function () { tab = btn.getAttribute("data-sw"); render(); };
+    });
+    body.querySelectorAll('[data-f="quickAuth"]').forEach(function (b) { b.onclick = function () { runAppAuth(curPan); }; });
+    body.querySelector('[data-f="allPans"]').onclick = function () { openPanCenterModal(opts); };
+
+    statusOfAll().then(function (all) {
+      if (closed || !body.isConnected) return;
+      for (var k in all) {
+        var dot = body.querySelector('[data-dot="' + k + '"]');
+        if (dot) dot.className = "pa2-dot " + (all[k].configured ? "is-on" : "is-off");
+      }
+      var me = all[curPan];
+      var sv = $q("saved");
+      if (sv && me) { sv.textContent = me.configured ? ("✓ 已登录 · " + me.preview) : "未登录 / 未配置 Cookie"; sv.className = "pa2-cur-state " + (me.configured ? "is-ok" : "is-off"); }
+    });
+
+    var stage = $q("stage");
+    if (tab === "qr") {
+      stage.innerHTML = '<div class="pa2-qr-card">' +
+        '<div class="pa2-qr-left">' +
+          '<div class="pa2-qr-box"><div class="pa2-qr-loading" data-f="qloading">正在获取官方登录二维码…</div><img class="pa2-qr-img" data-f="qrimg" alt="登录二维码" style="display:none"/><div class="pa2-qr-mask" data-f="qrMask" style="display:none"><div data-f="maskTxt">二维码已失效</div><button type="button" class="btn btn-primary btn-sm" data-f="maskRefresh">点击刷新</button></div></div>' +
+          '<div class="pa2-qr-badge is-waiting" data-f="badge">准备中…</div>' +
+        '</div>' +
+        '<div class="pa2-qr-right">' +
+          '<div class="pa2-qr-step-t">扫码步骤</div>' +
+          '<div class="pa2-qr-steps">1. 手机打开 <b>' + esc(meta.app) + '</b><br/>2. 扫描左侧二维码并在手机上点击确认登录<br/>3. 显示「登录成功」后将自动返回并继续播放</div>' +
+          '<div class="pa2-qr-hint" data-f="hint">' + (meta.supportsQr ? "请使用" + esc(meta.app) + "扫码" : "该网盘推荐点击下方「APP 授权」使用官方网页扫码登录，登录后 Cookie 自动回传保存") + '</div>' +
+          '<div class="pa2-qr-btns">' +
+            (meta.supportsQr ? '<button type="button" class="btn btn-primary" data-f="refresh">刷新二维码</button>' : '<button type="button" class="btn btn-primary" data-f="webAuthBtn">APP 扫码授权（推荐）</button>') +
+            '<button type="button" class="btn pa2-manual-link" data-f="toManual">手动输入 Cookie ›</button>' +
+          '</div>' +
+          '<div style="margin-top:10px"><button type="button" class="btn btn-sm" data-f="webSync" style="width:100%">网页授权同步 Cookie ›（手机确认未跳转时点此）</button></div>' +
+        '</div></div>';
+      $q("toManual").onclick = function () { tab = "manual"; render(); };
+      $q("webSync").onclick = function () { runAppAuth(curPan); };
+      if ($q("webAuthBtn")) $q("webAuthBtn").onclick = function () { runAppAuth(curPan); };
+      if ($q("refresh")) $q("refresh").onclick = function () { beginQr($q); };
+      if ($q("maskRefresh")) $q("maskRefresh").onclick = function () { beginQr($q); };
+      if (meta.supportsQr) beginQr($q);
+      else {
+        $q("qloading").innerHTML = "正在生成官方登录二维码…";
+        $q("badge").textContent = "官方网页登录";
+        var stageEl = $q("stage");
+        if (stageEl && !stageEl.querySelector(".pa2-webauth-top")) {
+          var wbtn = document.createElement("button");
+          wbtn.type = "button"; wbtn.className = "btn btn-primary btn-block pa2-webauth-top";
+          wbtn.style.cssText = "width:100%;margin:0 0 14px 0;height:44px;border-radius:12px;font-weight:700;font-size:15px";
+          wbtn.textContent = "网页授权登录（登录后自动同步 Cookie）";
+          wbtn.onclick = function () { runAppAuth(curPan); };
+          stageEl.insertBefore(wbtn, stageEl.firstChild);
+        }
+        var fbMap = { quark: "https://pan.quark.cn/", uc: "https://drive.uc.cn/", baidu: "https://pan.baidu.com/", ali: "https://www.alipan.com/", pan123: "https://www.123pan.com/", guangya: "https://www.guangyapan.com/", bili: "https://passport.bilibili.com/login" };
+        var qrTextUrl = (typeof PAN_AUTH_URLS !== "undefined" && PAN_AUTH_URLS[curPan] ? PAN_AUTH_URLS[curPan] : "") || fbMap[curPan] || meta.authUrl || "https://www.alipan.com/";
+        panQrNative({ op: "makeQr", text: qrTextUrl }).then(function (r) {
+          if (closed || !r || !r.qrDataUrl) return;
+          if ($q("qloading")) $q("qloading").style.display = "none";
+          if ($q("qrimg")) { $q("qrimg").src = r.qrDataUrl; $q("qrimg").style.display = "block"; }
+          if ($q("hint")) $q("hint").textContent = "手机扫码打开官方登录页完成授权，或按确定键点上方「网页授权登录」后自动同步 Cookie。";
+        }).catch(function () { if ($q("qloading")) $q("qloading").innerHTML = "二维码生成失败，请点击上方网页授权登录"; });
+      }
+    } else {
+      stage.innerHTML = '<div class="pa2-manual-card">' +
+        '<div class="pa2-manual-head"><div class="pa2-manual-title">手动输入 ' + esc(meta.title) + ' Cookie</div><button type="button" class="btn btn-sm pa2-back-qr" data-f="toQr">返回扫码二维码</button></div>' +
+        '<textarea class="pa2-textarea" data-f="cookieInput" rows="4" placeholder="' + esc(meta.ph) + '"></textarea>' +
+        '<div class="pa2-app-auth-box">' +
+          '<div><div class="pa2-auth-box-t">没有 Cookie？用「APP 授权」一键获取</div><div class="pa2-auth-box-s">打开官方登录网页（支持网页内 APP 扫码），登录确认后系统自动抓取 Cookie 并保存</div></div>' +
+          '<button type="button" class="btn btn-primary" data-f="appAuth">APP 授权</button>' +
+        '</div>' +
+        '<div class="pa2-manual-btns">' +
+          '<button type="button" class="btn btn-primary btn-lg" data-f="save">保存 Cookie</button>' +
+          '<button type="button" class="btn" data-f="clear">清除已存 Cookie</button>' +
+        '</div></div>';
+      $q("toQr").onclick = function () { tab = "qr"; render(); };
+      $q("appAuth").onclick = function () { runAppAuth(curPan); };
+      $q("save").onclick = async function () {
+        var val = String($q("cookieInput").value || "").trim();
+        if (val.length < 4) { toast("请先粘贴 Cookie 内容"); return; }
+        $q("save").disabled = true;
+        try {
+          var sr = await panQrNative({ op: "save", pan: curPan, cookie: val });
+          if (sr && sr.saved) {
+            toast("已保存 " + meta.title + " Cookie，正在同步插件配置");
+            $q("cookieInput").value = "";
+            Events.fire("tvboxRefreshList", {});
+            Events.fire("accountLoggedIn", { pan: curPan });
+            if (typeof opts.onSuccess === "function") { try { opts.onSuccess(); } catch (_) {} }
+            setTimeout(function () { try { sh.close(); } catch (_) {} }, 900);
+          } else toast((sr && sr.error) || "保存失败");
+        } catch (e) { toast("保存失败：" + (e && e.message || e)); }
+        $q("save").disabled = false;
+      };
+      $q("clear").onclick = async function () {
+        try {
+          await panQrNative({ op: "clear", pan: curPan });
+          toast("已清除 " + meta.title + " Cookie");
+          render();
+          Events.fire("tvboxRefreshList", {});
+        } catch (e) { toast("清除失败：" + (e && e.message || e)); }
+      };
+    }
+
+    async function runAppAuth(pKey) {
+      toast("正在打开官方 APP 授权登录窗口…", 2200);
+      if (sessionId) { panQrNative({ op: "cancel", sessionId: sessionId }).catch(function () {}); sessionId = ""; clearInterval(pollTimer); }
+      var okAuth = await tbOpenActionWeb(PAN_AUTH_URLS[pKey] || "https://pan.quark.cn/", "", pKey);
+      if (okAuth) {
+        Events.fire("accountLoggedIn", { pan: pKey });
+        if (typeof opts.onSuccess === "function") { try { opts.onSuccess(); } catch (_) {} }
+        setTimeout(function () { try { sh.close(); } catch (_) {} }, 700);
+      }
+    }
+
+    async function beginQr(q) {
+      clearInterval(pollTimer); pollTimer = 0;
+      if (sessionId) { panQrNative({ op: "cancel", sessionId: sessionId }).catch(function () {}); sessionId = ""; }
+      var bEl = q("badge"), hEl = q("hint"), lEl = q("qloading"), iEl = q("qrimg"), mEl = q("qrMask");
+      if (!bEl || closed) return;
+      bEl.textContent = "生成二维码…"; bEl.className = "pa2-qr-badge is-loading";
+      if (mEl) mEl.style.display = "none";
+      if (lEl) { lEl.style.display = "flex"; lEl.textContent = "正在获取官方登录二维码…"; }
+      if (iEl) iEl.style.display = "none";
+      try {
+        var r = await panQrNative({ op: "start", pan: curPan });
+        if (closed || !q("badge")) return;
+        if (!r || !r.ok) throw Error((r && r.error) || "二维码生成失败");
+        sessionId = r.sessionId || ""; lastQrContent = r.qrContent || "";
+        if (r.qrDataUrl) { q("qrimg").src = r.qrDataUrl; q("qrimg").style.display = "block"; }
+        if (q("qloading")) q("qloading").style.display = "none";
+        q("badge").textContent = "等待扫码"; q("badge").className = "pa2-qr-badge is-waiting";
+        q("hint").textContent = r.message || ("请使用" + meta.app + "扫码");
+        var scannedAt = 0;
+      pollTimer = setInterval(async function () {
+          if (closed || !sessionId || !q("badge")) return;
+          try {
+            var pr = await panQrNative({ op: "poll", sessionId: sessionId });
+            if (closed || !pr || !q("badge")) return;
+            if (pr.status === "waiting") { q("badge").textContent = "等待扫码"; q("badge").className = "pa2-qr-badge is-waiting"; }
+            else if (pr.status === "scanned") {
+              var pm = pr.message || "";
+              if (!scannedAt) scannedAt = Date.now();
+              q("badge").textContent = "已扫码，待手机确认";
+              q("badge").className = "pa2-qr-badge is-scanned";
+              q("hint").textContent = pm || "请在手机上确认登录";
+              var wsBtn = q("webSync");
+              if (false && wsBtn) {
+                wsBtn.className = "btn btn-primary btn-sm";
+                wsBtn.style.width = "100%";
+                wsBtn.textContent = "已确认？点此一键网页同步 Cookie ›";
+              }
+            }
+            else if (pr.status === "success") {
+              clearInterval(pollTimer); pollTimer = 0;
+              q("badge").textContent = "✓ 登录成功"; q("badge").className = "pa2-qr-badge is-ok";
+              if (q("hint")) q("hint").textContent = pr.message || "登录成功，Cookie 已自动保存";
+              if (q("qrMask")) { q("maskTxt").textContent = "登录成功"; q("qrMask").className = "pa2-qr-mask is-success"; q("qrMask").style.display = "flex"; }
+              toast(meta.title + " 登录成功！Cookie 已写入插件库");
+              Events.fire("tvboxRefreshList", {});
+              Events.fire("accountLoggedIn", { pan: curPan });
+              if (typeof opts.onSuccess === "function") { try { opts.onSuccess(); } catch (_) {} }
+              setTimeout(function () { try { sh.close(); } catch (_) {} }, 1100);
+            } else if (pr.status === "expired" || pr.status === "error" || pr.status === "notfound") {
+              clearInterval(pollTimer); pollTimer = 0;
+              q("badge").textContent = pr.status === "expired" ? "二维码已过期" : "需重新登录";
+              q("badge").className = "pa2-qr-badge is-expired";
+              q("hint").textContent = pr.message || "请点击刷新二维码重新获取";
+              if (q("qrMask")) { q("maskTxt").textContent = pr.status === "expired" ? "二维码已过期" : "同步未完成"; q("qrMask").className = "pa2-qr-mask"; q("qrMask").style.display = "flex"; }
+            }
+          } catch (_) {}
+        }, 1200);
+      } catch (e) {
+        if (closed || !q("badge")) return;
+        if (q("qloading")) q("qloading").style.display = "none";
+        q("badge").textContent = "二维码生成失败"; q("badge").className = "pa2-qr-badge is-expired";
+        q("hint").textContent = String(e && e.message || e) + "（可切换到「手动输入」使用 APP 授权或粘贴 Cookie）";
+      }
+    }
+  }
+
+  await render();
+  return sh;
+}
+
+async function openPanCenterModal(opts) {
+  opts = opts || {};
+  var body = el('<div class="pan-center-v2"></div>');
+  var sh = sheet({ title: "网盘账号与 Cookie 设置", body: body, center: true, unanchored: true, wide: true });
+  var stopGuard = promotePanSheet(sh);
+  sh.root && sh.root.addEventListener("DOMNodeRemoved", function () { stopGuard(); });
+  async function draw() {
+    var all = {};
+    try { var st = await panQrNative({ op: "status" }); all = (st && st.pans) || {}; } catch (_) {}
+    var descMap = {
+      quark: "影视仓 / 网盘原画主力源常用", uc: "UC 网盘资源线路常用",
+      baidu: "百度网盘分享资源常用", bili: "B站番剧 / 影视高码率源常用",
+      ali: "阿里云盘资源线路", pan123: "123 云盘直链与分享源", guangya: "光鸭云盘资源线路"
+    };
+    body.innerHTML = '<div class="pc2-intro">为 TVBox 网盘插件统一配置登录凭证。优幕会自动将 Cookie 同步到插件配置文件（.quark 等）、CookieManager 与插件运行实例，保存后播放立即生效。</div>' +
+      '<div class="pc2-grid">' + Object.keys(PanQrMetaUi).map(function (k) {
+        var m = PanQrMetaUi[k], st = all[k] || {};
+        var okS = !!st.configured;
+        return '<div class="pc2-card" data-pan="' + k + '">' +
+          '<div class="pc2-card-top"><span class="pc2-name">' + esc(m.title) + '</span><span class="pc2-pill ' + (okS ? "is-on" : "is-off") + '">' + (okS ? "已登录" : "未登录") + '</span></div>' +
+          '<div class="pc2-desc">' + esc(descMap[k] || m.app) + '</div>' +
+          '<div class="pc2-prev">' + (okS ? esc(st.preview || "Cookie 已就绪") : "支持扫码 / APP 授权 / 手动输入") + '</div>' +
+          '<div class="pc2-btns"><button type="button" class="btn btn-primary btn-sm" data-go="' + k + '">' + (okS ? "重新登录 / 管理" : "登录 / 扫码") + '</button>' +
+          (okS ? '<button type="button" class="btn btn-sm" data-clear="' + k + '">退出清除</button>' : '') + '</div></div>';
+      }).join("") + '</div>';
+    body.querySelectorAll("[data-go]").forEach(function (b) {
+      b.onclick = function () { sh.close(); openPanQrLoginModal(b.getAttribute("data-go"), opts); };
+    });
+    body.querySelectorAll("[data-clear]").forEach(function (b) {
+      b.onclick = async function () {
+        try { await panQrNative({ op: "clear", pan: b.getAttribute("data-clear") }); toast("已清除 Cookie"); draw(); } catch (e) { toast("清除失败"); }
+      };
+    });
+  }
+  await draw();
+  return sh;
+}
+window.openPanQrLoginModal = openPanQrLoginModal;
+window.openPanCenterModal = openPanCenterModal;
+TvBox.openPanQrLogin = openPanQrLoginModal;
+TvBox.openPanCenter = openPanCenterModal;
 
 /* ================= bridge interception ================= */
 var TvBoxBridge = {

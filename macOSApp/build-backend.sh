@@ -7,4 +7,4 @@ gradle -p backend --no-daemon installDist
 rm -rf BackendBundle
 mkdir -p BackendBundle
 cp -R backend/build/install/youmu-macos-core/lib BackendBundle/lib
-"$JAVA_HOME/bin/jlink" --add-modules java.se,java.desktop,jdk.unsupported,jdk.crypto.ec,jdk.zipfs,java.net.http --strip-debug --no-header-files --no-man-pages --output BackendBundle/runtime
+"$JAVA_HOME/bin/jlink" --add-modules java.se,java.desktop,java.naming,java.sql,jdk.unsupported,jdk.crypto.ec,jdk.zipfs,java.net.http --strip-debug --no-header-files --no-man-pages --output BackendBundle/runtime

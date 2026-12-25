@@ -20,7 +20,6 @@ object AppCore {
         val app=context.applicationContext
         return Core(File(app.filesDir,"data"),"android").also { c ->
             c.logvar.androidNode=File(app.applicationInfo.nativeLibraryDir,"liblogvar_node.so")
-            c.logvar.androidNodeLib=File(app.applicationInfo.nativeLibraryDir,"libnode.so")
             c.logvar.androidSdk=android.os.Build.VERSION.SDK_INT
             c.logvar.androidAbi=runCatching {
                 val node=c.logvar.androidNode ?: error("missing")
@@ -31,7 +30,8 @@ object AppCore {
                 }
             }.getOrElse { (if(android.os.Process.is64Bit()) android.os.Build.SUPPORTED_64_BIT_ABIS else android.os.Build.SUPPORTED_32_BIT_ABIS).firstOrNull().orEmpty() }
             c.proxy.posterTranscoder = { bytes -> AndroidPosterDecoder.jpeg(bytes) }
-            c.proxy.uiReader={ name -> runCatching{app.assets.open(name).use{it.readBytes()}}.getOrNull() };value=c
+            c.proxy.uiReader={ name -> runCatching{app.assets.open(name).use{it.readBytes()}}.getOrNull() }
+            TvboxRuntimeInit.setup(app, c);value=c
         }
     }
 }

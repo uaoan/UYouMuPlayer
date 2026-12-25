@@ -80,7 +80,7 @@ class LogVarRuntime(private val store: Store, private val platform: String) {
     private fun config() = store.obj(CONFIG)
     fun settings(): JSONObject = synchronized(lock) {
         val c = config()
-        JSONObject().put("enabled", c.optBoolean("enabled"))
+        JSONObject().put("enabled", c.optBoolean("enabled", true))
             .put("remote", c.optString("remote"))
             .put("token", c.optString("token"))
             .put("dual", c.optBoolean("dual", true))
@@ -251,13 +251,11 @@ class LogVarRuntime(private val store: Store, private val platform: String) {
     }
     fun ensureStarted(force: Boolean = false): Boolean {
         val c = settings()
-        require(c.optBoolean("enabled")) { "请先开启弹幕匹配" }
         if (c.optString("remote").isNotEmpty()) return true
         return synchronized(serviceLock) {
-            require(settings().optBoolean("enabled")) { "弹幕匹配已关闭" }
             if (portOpen()) { serviceError = ""; lastStartFailureAt = 0L; return@synchronized true }
             if (!force && serviceError.isNotEmpty() && System.nanoTime()-lastStartFailureAt < 30_000_000_000L) error(serviceError)
-            require(!installActive || phase == "installed") { "正在安装依赖，请安装完成后再启动" }
+            require(!installActive || phase == "installed") { "弹幕引擎正在自动准备，请稍候几秒" }
             starting = true; serviceError = ""
             val revision = synchronized(lock) { stopRevision }
             try {
@@ -315,21 +313,52 @@ class LogVarRuntime(private val store: Store, private val platform: String) {
     fun close() { cancel(); stop(); worker.shutdownNow() }
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
+    private val autoInstallLock = Any()
+    private fun ensureReadyForQuery(): Boolean {
+        if (portOpen()) return true
+        if (settings().optString("remote").isNotEmpty()) { runCatching { ensureStarted(true) }; return true }
+        synchronized(autoInstallLock) {
+            if (portOpen()) return true
+            if (!ready()) {
+                runCatching { download() }
+                val deadline = System.currentTimeMillis() + 115_000L
+                var lastKick = System.currentTimeMillis()
+                while (System.currentTimeMillis() < deadline) {
+                    if (portOpen()) return true
+                    if (ready() && !installActive) break
+                    if (!installActive && phase == "idle" && !ready() && System.currentTimeMillis() - lastKick > 12_000L) {
+                        lastKick = System.currentTimeMillis()
+                        runCatching { download() }
+                    }
+                    Thread.sleep(800L)
+                }
+            }
+            if (!ready()) error("弹幕服务首次自动准备超时，请稍后重试")
+            if (!portOpen()) {
+                runCatching { ensureStarted(true) }
+                val d2 = System.currentTimeMillis() + 20_000L
+                while (System.currentTimeMillis() < d2 && !portOpen()) Thread.sleep(500L)
+            }
+            return portOpen()
+        }
+    }
+
     private fun api(provider: String, path: String, timeout: Long = 75000): Any {
         require(provider in listOf("logvar", "dandan")) { "未知弹幕来源" }
-        require(settings().optBoolean("enabled")) { "弹幕匹配已关闭" }
         val c = settings()
-        val url = if (provider == "dandan") {
-            require(c.optBoolean("dual", true)) { "弹弹Play 已关闭" }
-            "https://api.danmaku.weeblify.app/ddp/v1?path=" + enc(path.removePrefix("/api"))
-        } else {
-            ensureStarted()
-            val base = c.optString("remote").ifEmpty { "http://127.0.0.1:9321" }
-            val token = c.optString("token").takeUnless { it == "87654321" }.orEmpty()
-            base + (if (token.isBlank()) "" else "/" + enc(token)) + path
+        if (c.optString("remote").isBlank() && !portOpen()) {
+            ensureReadyForQuery()
         }
-        val r = Http.request("GET", url, mapOf("Accept" to "application/json"), null, timeout, false, 24L * 1024 * 1024)
-        require(r.status in 200..299) { "弹幕接口 HTTP ${r.status}" }
+        runCatching { ensureStarted() }
+        val base = c.optString("remote").ifEmpty { "http://127.0.0.1:9321" }
+        val token = c.optString("token").takeUnless { it == "87654321" }.orEmpty()
+        val url = base + (if (token.isBlank()) "" else "/" + enc(token)) + path
+        val r = try {
+            Http.request("GET", url, mapOf("Accept" to "application/json"), null, timeout, false, 24L * 1024 * 1024)
+        } catch (e: Throwable) {
+            throw IllegalStateException("弹幕源连接超时，请稍后重试")
+        }
+        require(r.status in 200..299) { "弹幕接口暂时繁忙，请稍后重试" }
         val parsed = JSONTokener(String(r.body, Charsets.UTF_8)).nextValue()
         if (parsed is JSONObject) require(parsed.optBoolean("success", true)) { parsed.optString("errorMessage", "弹幕接口返回失败") }
         return parsed

@@ -3,12 +3,12 @@ package com.umovie.core
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.util.Base64
 
 class Core(dataDir: File, val platformName: String) {
     val store = Store(dataDir)
+    val themes = ThemeStore(store)
     val liveSources = LiveSourceData(store)
-    val remoteApp = RemoteAppConfig(store, platformName)
+    val remoteApp = RemoteAppConfig(store, platformName, themes)
     private val noticeImages = NoticeImageCache(File(dataDir,"notice-images"))
     val modules = ModuleStore(store)
     val runtime = ModuleRuntime(store, modules)
@@ -55,7 +55,7 @@ class Core(dataDir: File, val platformName: String) {
     }
 
     private fun handle(method: String, p: JSONObject): Any? {
-        when (method) {
+        return when (method) {
             "app.info" -> {
                 val o = JSONObject()
                 o.put("platform", platformName)
@@ -142,8 +142,38 @@ class Core(dataDir: File, val platformName: String) {
             "downloads.action" -> return downloads.action(p)
             "downloads.play" -> return downloads.play(p.getString("id"))
             "settings.set" -> {
-                store.setSetting(p.optString("key"), p.opt("value"))
-                if(p.optString("key")=="downloadThreads")downloads.pump()
+                val key=p.optString("key");val value=p.opt("value")
+                store.setSetting(key, value)
+                remoteApp.noteUserThemeSetting(key, value)
+                if(key=="downloadThreads")downloads.pump()
+                return true
+            }
+            "themes.list" -> return themes.list()
+            "themes.css" -> return themes.css(p.optString("id"))
+            "themes.install" -> {
+                val bytes = Base64.getDecoder().decode(p.optString("base64"))
+                return themes.installZip(bytes, null, null, "local")
+            }
+            "themes.installUrl" -> return themes.installFromUrl(p.optString("url"), null, null)
+            "themes.export" -> {
+                val built = if(p.optString("css").isNotBlank()) {
+                    val pair = themes.buildThemeZip(p.optString("name"), p.optString("css"))
+                    val safe = (p.optString("name").ifBlank { "优幕外观主题" }).replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                    Pair(pair.first, (if(safe.endsWith(".zip", true)) safe else safe + ".zip"))
+                } else themes.exportZip(p.optString("id"))
+                return JSONObject().put("name", built.second).put("base64", Base64.getEncoder().encodeToString(built.first))
+            }
+            "themes.installCss" -> {
+                val pair = themes.buildThemeZip(p.optString("name"), p.optString("css"))
+                return themes.installZip(pair.first, pair.second, p.optString("name"), "local")
+            }
+            "themes.delete" -> {
+                val id = ThemeStore.normalizeId(p.optString("id")) ?: error("主题 ID 无效")
+                themes.delete(id)
+                if (store.settings().optString("appearance") == id) {
+                    store.setSetting("appearance", "studio")
+                    remoteApp.noteUserThemeSetting("appearance", "studio")
+                }
                 return true
             }
 
@@ -337,10 +367,77 @@ class Core(dataDir: File, val platformName: String) {
             }
 
             "tvbox.call" -> return tvboxEngine.call(p)
+            "tvbox.cookieStatus" -> return tvboxEngine.cookieStatus()
+            "tvbox.spGet" -> return tvboxEngine.spGet(p)
+            "tvbox.spPut" -> return tvboxEngine.spPut(p)
+            "tvbox.panLogin" -> return tvboxEngine.panLoginManager.handle(p.optString("op", "status"), p)
+            "tvbox.proxyLocal" -> {
+                val pm = HashMap<String, String>()
+                p.optJSONObject("params")?.let { po -> for (k in po.keys()) pm[k] = po.optString(k) }
+                if (!pm.containsKey("siteKey") && p.optString("siteKey").isNotEmpty()) pm["siteKey"] = p.optString("siteKey")
+                val r = runCatching { TvboxProxyRouter.proxyLocal(pm) }.getOrNull()
+                if (r != null && r.size >= 2) {
+                    val bytes = r[1] as? ByteArray
+                    val b64 = if (bytes != null) Base64.getEncoder().encodeToString(bytes) else ""
+                    JSONObject().put("ok", true).put("code", r[0] ?: 200).put("bodyBase64", b64).put("mime", (r.getOrNull(2)?.toString() ?: "text/html"))
+                } else JSONObject().put("ok", false)
+            }
             "tvbox.cacheSite" -> return tvboxEngine.cacheSite(p) { ev ->
                 runCatching { eventSink?.invoke("tvboxDownload", ev.toString()) }
             }
             "tvbox.jsCall" -> return tvboxEngine.jsCall(p)
+            "tvbox.decodeConfig" -> {
+                val raw = p.optString("text").ifBlank { p.optString("config") }
+                val decoded = ConfigDecoder.decode(raw)
+                JSONObject().put("text", decoded)
+            }
+            "tvbox.parse" -> {
+                val parsArr = p.optJSONArray("parses")
+                if (parsArr != null) {
+                    val list = ArrayList<com.github.avbox.osc.bean.ParseBean>()
+                    for (i in 0 until parsArr.length()) {
+                        val o = parsArr.optJSONObject(i) ?: continue
+                        val b = com.github.avbox.osc.bean.ParseBean()
+                        b.name = if (o.isNull("name")) null else o.optString("name")
+                        b.url = if (o.optString("url").isEmpty()) null else o.optString("url")
+                        b.ext = if (o.optString("ext").isEmpty()) null else o.optString("ext")
+                        b.type = o.optInt("type", 0)
+                        b.isDefault = o.optBoolean("default", false)
+                        list.add(b)
+                    }
+                    TvboxProxyRouter.globalParses = list
+                }
+                PlayResultSupport.parse(p)
+            }
+            "tvbox.registerConfig" -> {
+                val flagArr = p.optJSONArray("flags")
+                val flags = ArrayList<String>()
+                if (flagArr != null) for (i in 0 until flagArr.length()) flags.add(flagArr.optString(i))
+                TvboxProxyRouter.globalFlags = flags
+                val sitesArr = p.optJSONArray("sites")
+                if (sitesArr != null) {
+                    for (i in 0 until sitesArr.length()) {
+                        val s = sitesArr.optJSONObject(i) ?: continue
+                        val key = s.optString("key").ifEmpty { s.optString("api") }
+                        TvboxProxyRouter.register(
+                            TvboxProxyRouter.SiteInfo(
+                                key = key, name = s.optString("name"), api = s.optString("api"),
+                                ext = s.opt("ext")?.toString() ?: "", type = s.optInt("type", 3),
+                                jar = s.optString("jar").ifBlank { s.optString("spider") }
+                            )
+                        )
+                    }
+                }
+                val proxyPort = p.optInt("proxyPort", -1)
+                if (proxyPort > 0) com.github.catvod.Proxy.set(proxyPort)
+                val r = JSONObject().put("proxyUrl", LocalAddressHelper.get())
+                return r
+            }
+
+            "logs.list" -> return AppLogs.list(store.dir, platformName)
+            "logs.read" -> return AppLogs.read(store.dir, platformName, p.optString("id"))
+            "logs.clear" -> return AppLogs.clear(store.dir, platformName)
+            "logs.append" -> { AppLogs.append(store.dir, platformName, p.optString("file", "app.log"), p.optString("text")); return true }
 
             "net.request" -> {
                 val headers = HashMap<String, String>()
@@ -361,3 +458,4 @@ class Core(dataDir: File, val platformName: String) {
         }
     }
 }
+private object LocalAddressHelper { fun get(): String = com.github.avbox.osc.util.LocalAddress.get() }

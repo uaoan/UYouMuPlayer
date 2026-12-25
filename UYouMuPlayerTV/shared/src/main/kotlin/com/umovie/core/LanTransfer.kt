@@ -115,7 +115,7 @@ internal class LanTransfer(private val store:Store,private val downloads:Downloa
         val d=e.metadata.getJSONObject("drama")
         fun fetch(raw:String,ref:String):File?=runCatching{
             val bytes=if(raw.startsWith("data:image/",true)&&raw.substringBefore(',').endsWith(";base64",true)){
-                val payload=raw.substringAfter(',');require(payload.length<=MAX_COVER*2);java.util.Base64.getDecoder().decode(payload)
+                val payload=raw.substringAfter(',');require(payload.length<=MAX_COVER*2);Base64.getDecoder().decode(payload)
             }else{
                 val url=if(raw.startsWith("//"))"https:$raw" else if(raw.startsWith("https://")||raw.startsWith("http://"))raw else URI(ref).resolve(raw).toString()
                 val uri=URI(url);require(uri.scheme in listOf("http","https")&&uri.host!=null&&uri.userInfo==null)

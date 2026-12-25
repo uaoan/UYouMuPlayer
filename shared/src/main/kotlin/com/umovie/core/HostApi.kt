@@ -16,7 +16,6 @@ import java.security.spec.ECGenParameterSpec
 import java.security.spec.ECPoint
 import java.security.spec.ECPrivateKeySpec
 import java.security.spec.ECPublicKeySpec
-import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantLock
 import java.util.zip.GZIPInputStream
@@ -53,7 +52,7 @@ class HostApi(
     }
 
     private fun bytesResult(b: ByteArray): String =
-        JSONObject().put("__bytes", Base64.getEncoder().encodeToString(b)).toString()
+        JSONObject().put("__bytes", Compat.b64Encode(b)).toString()
 
     private fun toBytes(v: Any?): ByteArray = when (v) {
         null, JSONObject.NULL -> ByteArray(0)
@@ -61,13 +60,14 @@ class HostApi(
         is JSONArray -> ByteArray(v.length()) { i -> (v.optInt(i) and 0xFF).toByte() }
         is JSONObject -> {
             val b64 = v.optString("__bytes")
-            if (b64.isNotEmpty()) Base64.getDecoder().decode(b64) else ByteArray(0)
+            if (b64.isNotEmpty()) Compat.b64Decode(b64) else ByteArray(0)
         }
         is Number -> byteArrayOf((v.toInt() and 0xFF).toByte())
         else -> ByteArray(0)
     }
 
     private fun hostAllowed(url: String): Boolean {
+        if (manifest.optBoolean("youmuExclusive", false) && HongguoBridgeManager.isBridgeHostUrl(url)) return true
         val hosts = manifest.optJSONArray("hosts") ?: return true
         if (hosts.length() == 0) return true
         val hostname = runCatching { URI(url).host?.lowercase() ?: "" }.getOrDefault("")
@@ -163,6 +163,11 @@ class HostApi(
 
     private fun dispatch(op: String, args: JSONArray): String {
         when (op) {
+            "youmuBridgeInfo" -> {
+                require(manifest.optBoolean("youmuExclusive", false) && manifest.optString("bridgeManaged") == "hongguo") { "仅优幕专属红果插件可使用本地桥接信息接口" }
+                val b = HongguoBridgeManager.global ?: throw IllegalStateException("桥接服务尚未初始化")
+                return b.clientInfoForModule().toString()
+            }
             "fetch" -> return doFetch(args.optJSONObject(0) ?: JSONObject())
             "fetchText" -> return doFetchText(args.optJSONObject(0) ?: JSONObject())
             "fetchPlaylist" -> return doFetchPlaylist(args.optJSONObject(0) ?: JSONObject())
@@ -251,11 +256,11 @@ class HostApi(
                 }
                 return bytesResult(b)
             }
-            "base64Encode" -> return JSONObject.quote(Base64.getEncoder().encodeToString(toBytes(args.opt(0))))
+            "base64Encode" -> return JSONObject.quote(Compat.b64Encode(toBytes(args.opt(0))))
             "base64Decode" -> {
                 val s = args.optString(0).trim()
-                val b = runCatching { Base64.getDecoder().decode(s) }
-                    .getOrElse { Base64.getUrlDecoder().decode(s) }
+                val b = runCatching { Compat.b64Decode(s) }
+                    .getOrElse { Compat.b64UrlDecode(s) }
                 return bytesResult(b)
             }
             "md5" -> return bytesResult(MessageDigest.getInstance("MD5").digest(toBytes(args.opt(0))))
@@ -298,8 +303,8 @@ class HostApi(
                 System.arraycopy(bigIntTo32(pub.w.affineX), 0, pubBytes, 1, 32)
                 System.arraycopy(bigIntTo32(pub.w.affineY), 0, pubBytes, 33, 32)
                 val o = JSONObject()
-                o.put("privateKey", JSONObject().put("__bytes", Base64.getEncoder().encodeToString(privBytes)))
-                o.put("publicKey", JSONObject().put("__bytes", Base64.getEncoder().encodeToString(pubBytes)))
+                o.put("privateKey", JSONObject().put("__bytes", Compat.b64Encode(privBytes)))
+                o.put("publicKey", JSONObject().put("__bytes", Compat.b64Encode(pubBytes)))
                 return o.toString()
             }
             "ecdhP256" -> {
@@ -429,7 +434,7 @@ class HostApi(
         out.put("status", result.status)
         out.put("url", result.finalUrl)
         if (req.optBoolean("binary", false)) {
-            out.put("body", JSONObject().put("__bytes", Base64.getEncoder().encodeToString(result.body)))
+            out.put("body", JSONObject().put("__bytes", Compat.b64Encode(result.body)))
         } else {
             out.put("body", String(result.body, Charsets.UTF_8))
         }

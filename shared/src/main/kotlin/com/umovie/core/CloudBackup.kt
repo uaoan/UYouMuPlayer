@@ -300,6 +300,22 @@ class CloudBackup(private val store: Store, private val modules: ModuleStore, pr
         }
     }
 
+    /** 删除云端备份文件（移入蓝奏云回收站）。仅允许删除“优幕云备份”文件夹内的文件，防止误删网盘其它数据。 */
+    fun delete(fileId: String?): JSONObject = synchronized(lock) { call {
+        require(client.isLoggedIn()) { "请先登录蓝奏云账号" }
+        require(!fileId.isNullOrBlank()) { "缺少要删除的备份文件标识" }
+        val folder = client.ensureFolder(FOLDER_NAME)
+        val files = client.listFolder(folder.optString("id")).optJSONArray("files") ?: JSONArray()
+        var target: JSONObject? = null
+        for (i in 0 until files.length()) {
+            val f = files.optJSONObject(i) ?: continue
+            if (f.optString("id") == fileId) { target = f; break }
+        }
+        requireNotNull(target) { "云端文件夹里未找到该备份，可能已被删除" }
+        client.deleteFile(fileId!!)
+        JSONObject().put("ok", true).put("deleted", fileId).put("name", target!!.optString("name"))
+    } }
+
     fun restore(fileId: String?): JSONObject = synchronized(lock) { call {
         require(client.isLoggedIn()) { "请先登录蓝奏云账号" }
         val folder = client.ensureFolder(FOLDER_NAME)

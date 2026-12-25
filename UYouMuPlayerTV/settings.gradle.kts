@@ -14,4 +14,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "UMoviePlayerTV"
-include(":shared", ":tvApp")
+include(":shared", ":tvApp", ":tvAppLow")

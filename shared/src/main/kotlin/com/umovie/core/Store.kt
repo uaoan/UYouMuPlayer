@@ -24,11 +24,7 @@ class Store(val dir: File) {
             f.parentFile?.mkdirs()
             val tmp = File(f.parentFile, f.name + ".tmp")
             tmp.writeText(text, Charsets.UTF_8)
-            try {
-                java.nio.file.Files.move(tmp.toPath(),f.toPath(),java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-            } catch(_:java.nio.file.AtomicMoveNotSupportedException){
-                java.nio.file.Files.move(tmp.toPath(),f.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-            }
+            Compat.atomicMove(tmp, f)
         }
     }
 

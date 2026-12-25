@@ -11,9 +11,8 @@ import java.util.concurrent.TimeUnit
 
 /** Only explicit user-data exports; no account tokens, source rules or settings. */
 object AppTransfer {
-    const val VERSION = "1.0.9"
-    const val CONFIG_URL = "https://pub-eb04bc07615c478999ef6ea4cc366e3b.r2.dev/json/%E4%BC%98%E5%B9%95/app-tv.json"
-    const val FALLBACK_CONFIG_URL = "https://pub-eb04bc07615c478999ef6ea4cc366e3b.r2.dev/json/%E4%BC%98%E5%B9%95/app.json"
+    const val VERSION = "1.1.0"
+    const val CONFIG_URL = "https://pub-eb04bc07615c478999ef6ea4cc366e3b.r2.dev/json/%E4%BC%98%E5%B9%95/app.json"
     const val MAX_BACKUP = 8 * 1024 * 1024
     const val MAX_UPDATE = 1024L * 1024 * 1024
     private val client = Http.client.newBuilder().followSslRedirects(false).build()
@@ -41,26 +40,99 @@ object AppTransfer {
     fun isDirect(url:String,platform:String):Boolean = runCatching { https(url).encodedPath.endsWith(if(platform=="android") ".apk" else ".exe",true) }.getOrDefault(false)
 }
 
-class RemoteAppConfig(private val store:Store, private val platform:String) {
+class RemoteAppConfig(private val store:Store, private val platform:String, private val themes:ThemeStore = ThemeStore(store)) {
     @Volatile private var latest:JSONObject?=null
-    private fun loadConfig(): JSONObject {
-        val primary = runCatching { RemoteConfigJson.parse(AppTransfer.fetch(AppTransfer.CONFIG_URL, 512 * 1024)) }
-        primary.getOrNull()?.let { return it }
-        // app-tv.json is edited by hand and may briefly be malformed or unavailable;
-        // fall back to the shared app.json so notices and updates remain reachable.
-        val fallback = runCatching { RemoteConfigJson.parse(AppTransfer.fetch(AppTransfer.FALLBACK_CONFIG_URL, 512 * 1024)) }
-        return fallback.getOrElse { throw primary.exceptionOrNull() ?: it }
-    }
     fun check():JSONObject {
-        val o=loadConfig()
+        val o=JSONObject(AppTransfer.fetch(AppTransfer.CONFIG_URL,512*1024))
         val notice=o.optJSONObject("notice")?:JSONObject()
         val update=o.optJSONObject("update")?:JSONObject()
         val newer=runCatching{AppTransfer.compareVersions(update.optString("version"),AppTransfer.VERSION)>0}.getOrDefault(false)
-        val url=if(platform=="android") update.optString("androidtvUrl").ifBlank{update.optString("androidUrl")} else update.optString("windowsUrl")
+        val url=update.optString(if(platform=="android") "androidUrl" else "windowsUrl")
         val valid=url.toHttpUrlOrNull()?.let{it.isHttps&&it.username.isEmpty()&&it.password.isEmpty()}==true
-        val result=JSONObject().put("notice",notice).put("update",update).put("newer",newer&&valid).put("url",if(valid)url else "").put("direct",platform!="android"&&AppTransfer.isDirect(url,platform)).put("currentVersion",AppTransfer.VERSION)
+        val theme=runCatching{applyRemoteTheme(o.optJSONObject("theme"))}.getOrElse{JSONObject().put("applied",false).put("error",it.message?:"远程主题处理失败")}
+        val result=JSONObject().put("notice",notice).put("update",update).put("newer",newer&&valid).put("url",if(valid)url else "").put("direct",platform!="android"&&AppTransfer.isDirect(url,platform)).put("currentVersion",AppTransfer.VERSION).put("theme",theme)
         latest=result
         return result
+    }
+
+    /**
+     * Remote theme switching driven by app.json `theme`:
+     *  - themeSwitch == true : download the theme package, persist settings (appearance + color),
+     *    do not apply live — it takes effect after the app restarts.
+     *  - themeSwitch == false: restore the appearance/color the user chose before the remote override.
+     */
+    internal fun applyRemoteTheme(cfg:JSONObject?):JSONObject {
+        val out=JSONObject()
+        if(cfg==null) return out
+        for(k in listOf("title","themeSwitch","currentTheme","color","theme")) if(cfg.has(k)) out.put(k,cfg.opt(k))
+        val switch=cfg.optBoolean("themeSwitch",false)
+        val settings=store.settings()
+        if(switch){
+            out.put("applied",false)
+            val id=ThemeStore.normalizeId(cfg.optString("currentTheme"))
+            if(id==null){out.put("error","远程主题 ID 无效");return out}
+            val pkg=cfg.optJSONObject("theme")?:JSONObject()
+            val url=pkg.optString("download").trim()
+            val name=pkg.optString("name").trim()
+            var installed=themes.has(id)||(url.isEmpty()&&id in ThemeStore.BUILTIN_IDS)
+            var targetId=id
+            var errorMsg:String?=null
+            if(url.isNotEmpty()){
+                try{
+                    val meta=themes.installFromUrl(url,id,name.ifEmpty{null})
+                    targetId=ThemeStore.normalizeId(meta.optString("id"))?:id
+                    installed=true
+                }catch(e:Throwable){errorMsg=e.message?:"主题下载失败"}
+            }
+            out.put("installed",installed)
+            if(errorMsg!=null)out.put("error",errorMsg)
+            if(!installed)return out
+            val color=ThemeStore.mapColor(cfg.optString("color"))
+            val saved=store.updateSettings{s->
+                if(!s.optBoolean("remoteThemeActive",false)){
+                    s.put("remoteThemePrevAppearance",s.optString("appearance","studio"))
+                    s.put("remoteThemePrevColor",s.optString("theme","system"))
+                }
+                s.put("appearance",targetId)
+                if(color!=null)s.put("theme",color)
+                s.put("remoteThemeActive",true)
+                s.put("remoteThemeId",targetId)
+                s.put("remoteThemeColor",cfg.optString("color"))
+                s.put("remoteThemeAppliedColor",color?:s.optString("theme","system"))
+            }
+            out.put("applied",true)
+            out.put("targetTheme",targetId)
+            out.put("targetColor",color?:saved.optString("theme","system"))
+        }else{
+            if(settings.optBoolean("remoteThemeActive",false)){
+                val prevAppearance=settings.optString("remoteThemePrevAppearance","studio")
+                val prevColor=settings.optString("remoteThemePrevColor","system")
+                store.updateSettings{s->
+                    s.put("appearance",prevAppearance)
+                    s.put("theme",prevColor)
+                    s.put("remoteThemeActive",false)
+                    s.remove("remoteThemeId")
+                    s.remove("remoteThemeColor")
+                    s.remove("remoteThemeAppliedColor")
+                }
+                out.put("restored",true)
+                out.put("targetTheme",prevAppearance)
+                out.put("targetColor",prevColor)
+            }else out.put("restored",false)
+        }
+        return out
+    }
+
+    /** Keep the restore target in sync when the user personally changes theme settings. */
+    fun noteUserThemeSetting(key:String,value:Any?){
+        if(key!="appearance"&&key!="theme")return
+        val s=store.settings()
+        if(!s.optBoolean("remoteThemeActive",false))return
+        if(key=="appearance"&&value is String&&value.isNotBlank()&&value!=s.optString("remoteThemeId")){
+            store.setSetting("remoteThemePrevAppearance",value)
+        }else if(key=="theme"&&value is String&&value!=s.optString("remoteThemeAppliedColor",s.optString("theme","system"))){
+            store.setSetting("remoteThemePrevColor",value)
+        }
     }
     /** Download only the platform-specific URL returned by the pinned configuration. */
     fun download(progress:(Long,Long)->Unit):File {

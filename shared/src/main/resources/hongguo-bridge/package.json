@@ -1,0 +1,10 @@
+{
+  "name": "youmu-hongguo-exclusive-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "红果短剧 · 优幕专属本地桥接服务（仅限优幕调用，需 X-Youmu-Key 鉴权）",
+  "scripts": {
+    "start": "node server.mjs"
+  }
+}

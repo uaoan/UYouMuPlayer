@@ -204,7 +204,7 @@ class DownloadCenter(private val store: Store, private val runtime: ModuleRuntim
                     val ref=(v as? JSONObject)?.optString("referer")?.ifBlank{fallback}?:fallback
                     val max=8L*1024*1024
                     val bytes=if(raw.startsWith("data:image/",true)&&raw.substringBefore(',').endsWith(";base64",true)){
-                        val payload=raw.substringAfter(',');require(payload.length<=max*2);java.util.Base64.getDecoder().decode(payload)
+                        val payload=raw.substringAfter(',');require(payload.length<=max*2);Base64.getDecoder().decode(payload)
                     }else{
                         val url=if(raw.startsWith("//"))"https:$raw" else if(raw.startsWith("https://")||raw.startsWith("http://"))raw else URI(ref).resolve(raw).toString()
                         val uri=URI(url);require(uri.scheme in listOf("http","https")&&uri.host!=null&&uri.userInfo==null)
@@ -443,7 +443,7 @@ class DownloadCenter(private val store: Store, private val runtime: ModuleRuntim
             bandwidth=variant.bandwidth;url=variant.url;list=text(id,url)
         }
         val plan=HlsCachePlan.parse(url,list);val dir=folder(id);val fingerprint=File(dir,"playlist-id.txt")
-        fun upstream(u:String):String {val q=URI(u).rawQuery.orEmpty();val e=q.split('&').firstOrNull{it.startsWith("u=")}?.substringAfter('=');return e?.let{runCatching{String(java.util.Base64.getUrlDecoder().decode(it),Charsets.UTF_8)}.getOrNull()}?:u}
+        fun upstream(u:String):String {val q=URI(u).rawQuery.orEmpty();val e=q.split('&').firstOrNull{it.startsWith("u=")}?.substringAfter('=');return e?.let{runCatching{String(Base64.getUrlDecoder().decode(it),Charsets.UTF_8)}.getOrNull()}?:u}
         val identity=plan.parts.joinToString("\n"){"${upstream(it.url)}|${it.start}|${it.length}|${it.seconds}|${it.name}"}+"\n"+plan.lines.joinToString("\n")
         val hash=MessageDigest.getInstance("SHA-256").digest(identity.toByteArray()).joinToString(""){"%02x".format(it)}
         if(!fingerprint.exists()||fingerprint.readText()!=hash){dir.listFiles()?.filter{it.name.startsWith("part-")||it.name=="index.m3u8"||it.name=="partial.m3u8"}?.forEach{it.delete()}}

@@ -66,6 +66,38 @@ final class NativeCore: NSObject, AppleBackend, URLSessionDownloadDelegate, @unc
         case "settings.set":let key=p.s("key");var s=obj("settings");s[key]=p["value"];try save("settings",s);noteUserThemeSetting(key,p["value"]);if key=="downloadThreads"{pump()};return true
         case "themes.list":return listThemes()
         case "themes.css":return try themeCss(p.s("id"))
+        case "themes.install":
+            guard let bytes=Data(base64Encoded:p.s("base64")) else{throw AppleError("主题 ZIP 无效")}
+            return try installThemeZip(bytes,fallbackId:nil,fallbackName:nil,source:"local")
+        case "themes.installCss":
+            let cssRaw=p.s("css");let nm=String((p.s("name").isEmpty ? "自定义主题" : p.s("name")).prefix(60))
+            guard !cssRaw.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{throw AppleError("主题样式为空")}
+            let cid="th_"+String(UUID().uuidString.replacingOccurrences(of:"-",with:"").lowercased().prefix(12))
+            let cssClean=cssRaw.replacingOccurrences(of:"__THEME_ID__",with:cid)
+            let meta:JSON=["format":"youmu-theme","schema":1,"id":cid,"name":nm,"desc":"导入的 CSS 主题","version":"1.0.9","entry":"theme.css","source":"local","installedAt":stamp(),"downloaded":true,"packageName":nm]
+            let dir=themeDir(cid);try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+            try Data(cssClean.utf8).write(to:dir.appendingPathComponent("theme.css"),options:.atomic);try jsonData(meta).write(to:dir.appendingPathComponent("theme.json"),options:.atomic);return meta
+        case "themes.export":
+            guard let id=validThemeId(p.s("id")),FileManager.default.fileExists(atPath:themeDir(id).appendingPathComponent("theme.css").path) else{throw AppleError("主题未安装，无法导出")}
+            let cssData=try Data(contentsOf:themeDir(id).appendingPathComponent("theme.css"))
+            let metaData=(try? Data(contentsOf:themeDir(id).appendingPathComponent("theme.json"))) ?? Data("{}".utf8)
+            let metaObj=(try? decodeJSON(metaData)) as? JSON ?? [:];let nm=metaObj.s("name").isEmpty ? id : metaObj.s("name")
+            let archive=try Archive(accessMode:.create)
+            try archive.addEntry(with:"theme.json",type:.file,uncompressedSize:Int64(metaData.count),compressionMethod:.deflate,provider:{pos,sz in metaData.subdata(in:Int(pos)..<Int(pos)+sz)})
+            try archive.addEntry(with:"theme.css",type:.file,uncompressedSize:Int64(cssData.count),compressionMethod:.deflate,provider:{pos,sz in cssData.subdata(in:Int(pos)..<Int(pos)+sz)})
+            guard let zip=archive.data else{throw AppleError("主题打包失败")};return ["name":"优幕-\(nm).zip","base64":zip.base64EncodedString()]
+        case "themes.installUrl":
+            let raw=p.s("url").trimmingCharacters(in:.whitespacesAndNewlines)
+            guard let u=try? httpURL(raw),u.scheme?.lowercased()=="https" else{throw AppleError("主题下载地址必须使用 HTTPS")}
+            return try installThemeZip(try fetch(raw,limit:8*1024*1024),fallbackId:nil,fallbackName:nil,source:raw)
+        case "themes.delete":
+            guard let id=validThemeId(p.s("id")) else{throw AppleError("主题 ID 无效")}
+            guard !Self.builtinThemes.contains(id) else{throw AppleError("内置主题不可删除")}
+            let dir=themeDir(id);guard FileManager.default.fileExists(atPath:dir.path) else{throw AppleError("主题未安装")}
+            try FileManager.default.removeItem(at:dir)
+            var s=obj("settings")
+            if s.s("appearance")==id{s["appearance"]="studio";try save("settings",s);noteUserThemeSetting("appearance","studio")}
+            return true
         case "home.snapshot.get":return obj("home-snapshot")
         case "home.snapshot.save":let snapshot=p.o("snapshot");guard try jsonData(snapshot).count<=2*1024*1024 else{throw AppleError("首页缓存过大")};try save("home-snapshot",snapshot);return true
         case "danmaku.fetch":return try fetchDanmaku(p)

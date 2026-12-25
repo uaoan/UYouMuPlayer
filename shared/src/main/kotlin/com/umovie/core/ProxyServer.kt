@@ -23,7 +23,7 @@ class ProxyServer(private val androidPosterCompat: Boolean = false) {
     @Volatile var kernelReader: ((String) -> ByteArray?)? = null
     @Volatile var uiReader: ((String) -> ByteArray?)? = null
     val uiUrl: String get() = "$base/ui/$token/index.html"
-    private val uiTypes = mapOf("index.html" to "text/html", "app.css" to "text/css", "core.js" to "application/javascript", "tvbox.js" to "application/javascript", "pages.js" to "application/javascript", "category.js" to "application/javascript", "live.js" to "application/javascript", "player.js" to "application/javascript", "logvar.js" to "application/javascript", "cast.js" to "application/javascript", "data-app.js" to "application/javascript", "cloud-backup.js" to "application/javascript", "lan-transfer.js" to "application/javascript", "watch-together.js" to "application/javascript", "youmu.svg" to "image/svg+xml", "anime4k.js" to "application/javascript", "vendor/hls.min.js" to "application/javascript", "layout-editor.js" to "application/javascript", "enhance-wasm.js" to "application/javascript", "fast-enhance.js" to "application/javascript", "cover-default.svg" to "image/svg+xml", "wechat-pay.png" to "image/png", "alipay-pay.jpg" to "image/jpeg", "enhance.wasm" to "application/wasm")
+    private val uiTypes = mapOf("index.html" to "text/html", "app.css" to "text/css", "liquid-glass.css" to "text/css", "vendor/dash.all.min.js" to "application/javascript", "core.js" to "application/javascript", "tvbox.js" to "application/javascript", "pages.js" to "application/javascript", "category.js" to "application/javascript", "live.js" to "application/javascript", "player.js" to "application/javascript", "music.js" to "application/javascript", "logvar.js" to "application/javascript", "cast.js" to "application/javascript", "data-app.js" to "application/javascript", "cloud-backup.js" to "application/javascript", "lan-transfer.js" to "application/javascript", "watch-together.js" to "application/javascript", "youmu.svg" to "image/svg+xml", "anime4k.js" to "application/javascript", "vendor/hls.min.js" to "application/javascript", "vendor/mpegts.min.js" to "application/javascript", "layout-editor.js" to "application/javascript", "enhance-wasm.js" to "application/javascript", "fast-enhance.js" to "application/javascript", "cover-default.svg" to "image/svg+xml", "wechat-pay.png" to "image/png", "alipay-pay.jpg" to "image/jpeg", "enhance.wasm" to "application/wasm", "ui-v3.css" to "text/css", "ui-v3.js" to "application/javascript")
     private val mediaClient = Http.client.newBuilder().readTimeout(60, java.util.concurrent.TimeUnit.SECONDS).callTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS).build()
     private val meter = PlaybackMeter()
     fun speed(id:String):Long? = meter.rate(id)
@@ -137,17 +137,31 @@ class ProxyServer(private val androidPosterCompat: Boolean = false) {
     fun prepare(url: String, referer: String?, headers: Map<String, String>, playlist: String?, declaredHls: Boolean, measure:Boolean=false): org.json.JSONObject {
         var hls = declaredHls || !playlist.isNullOrBlank() || url.substringBefore('?').endsWith(".m3u8", true)
         var mime = ""
-        if (!hls && !Regex("\\.(mp4|webm|m4v|mp3|aac|ogg|mkv)([?#]|$)", RegexOption.IGNORE_CASE).containsMatchIn(url)) {
-            val builder = Request.Builder().url(url).header("User-Agent", Http.DEFAULT_UA)
-            if (!referer.isNullOrBlank()) builder.header("Referer", referer)
-            headers.forEach { (k, v) -> builder.header(k, v) }
-            val probe = Http.client.newBuilder().callTimeout(12, java.util.concurrent.TimeUnit.SECONDS).build()
-            probe.newCall(builder.build()).execute().use { r ->
-                require(r.isSuccessful) { "媒体服务器 HTTP ${r.code}" }
-                mime = r.header("Content-Type").orEmpty()
-                hls = mime.contains("mpegurl", true) || r.request.url.encodedPath.endsWith(".m3u8", true) || r.peekBody(32).string().removePrefix("\uFEFF").trimStart().startsWith("#EXTM3U")
-                require(hls || !mime.contains("text/html", true)) { "服务器返回网页而非视频，请检查登录或线路" }
+        if (!hls && !url.startsWith("magnet:", true) && !url.startsWith("ed2k:", true) && !url.startsWith("thunder:", true)) {
+            val probe = Http.client.newBuilder().callTimeout(5, java.util.concurrent.TimeUnit.SECONDS).build()
+            fun runProbe(withRange: Boolean): Int {
+                val builder = Request.Builder().url(url).header("User-Agent", Http.DEFAULT_UA)
+                if (withRange) builder.header("Range", "bytes=0-1023")
+                if (!referer.isNullOrBlank()) builder.header("Referer", referer)
+                headers.forEach { (k, v) -> if (!k.equals("Range", true)) builder.header(k, v) }
+                try {
+                    probe.newCall(builder.build()).execute().use { r ->
+                        if (!r.isSuccessful) return if (withRange && (r.code == 400 || r.code == 405 || r.code == 416)) 1 else -1
+                        val peek = r.peekBody(4096).bytes()
+                        val txt = peek.toString(Charsets.UTF_8).removePrefix("﻿").trimStart()
+                        mime = r.header("Content-Type").orEmpty()
+                        val isMp4 = peek.size >= 12 && peek[4].toInt() == 0x66 && peek[5].toInt() == 0x74 && peek[6].toInt() == 0x79 && peek[7].toInt() == 0x70
+                        val isMkv = peek.size >= 4 && (peek[0].toInt() and 0xFF) == 0x1A && (peek[1].toInt() and 0xFF) == 0x45 && (peek[2].toInt() and 0xFF) == 0xDF && (peek[3].toInt() and 0xFF) == 0xA3
+                        val isFlv = peek.size >= 3 && peek[0].toInt() == 0x46 && peek[1].toInt() == 0x4C && peek[2].toInt() == 0x56
+                        val isTs = peek.isNotEmpty() && (peek[0].toInt() and 0xFF) == 0x47
+                        hls = mime.contains("mpegurl", true) || r.request.url.encodedPath.endsWith(".m3u8", true) || txt.startsWith("#EXTM3U")
+                        val isMpd = txt.startsWith("<MPD") || mime.contains("dash+xml", true)
+                        val looksVideo = hls || isMpd || isMp4 || isMkv || isFlv || isTs || mime.startsWith("video/") || mime.startsWith("audio/")
+                        return if (looksVideo) 0 else if (withRange && mime.contains("text/html", true)) -1 else -1
+                    }
+                } catch (_: Throwable) { return -1 }
             }
+            try { if (runProbe(true) == 1) runProbe(false) } catch (_: Throwable) {}
         }
         val id=if(measure)meter.open() else null
         return org.json.JSONObject().put("url", urlFor(url, referer, headers, playlist, hls,id)).put("hls", hls).put("mime", mime).put("meter",id)
@@ -176,12 +190,27 @@ class ProxyServer(private val androidPosterCompat: Boolean = false) {
         }
         if (target.startsWith("/ui/$token/")) {
             val name = target.substringAfter("/ui/$token/").substringBefore('?')
-            val type = uiTypes[name]
+            val type = uiTypes[name] ?: (if (name.matches(Regex("^[A-Za-z0-9_][A-Za-z0-9_/.-]*$")) && !name.contains("..") && !name.startsWith("/")) {
+                when (name.substringAfterLast('.', "").lowercase()) {
+                    "css" -> "text/css"
+                    "js" -> "application/javascript"
+                    "svg" -> "image/svg+xml"
+                    "png" -> "image/png"
+                    "jpg", "jpeg" -> "image/jpeg"
+                    "webp" -> "image/webp"
+                    "json" -> "application/json"
+                    else -> null
+                }
+            } else null)
             val bytes = if (type != null && method in listOf("GET", "HEAD")) uiReader?.invoke(name) else null
             if (bytes == null) { out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()); out.flush(); return }
-            out.write("HTTP/1.1 200 OK\r\nContent-Type: $type; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: data:; connect-src 'self' blob:; worker-src 'self' blob:; frame-src 'self' about:; object-src 'none'; base-uri 'none'\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n".toByteArray())
+            out.write("HTTP/1.1 200 OK\r\nContent-Type: $type; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; media-src 'self' blob: data: https: http:; connect-src 'self' https: http: blob:; worker-src 'self' blob:; frame-src 'self' about:; object-src 'none'; base-uri 'none'\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n".toByteArray())
             if (method == "GET") out.write(bytes)
             out.flush(); return
+        }
+        if (target.startsWith("/proxy?") || target.startsWith("/proxy/")) {
+            handlePluginProxy(socket, method, target, clientHeaders)
+            return
         }
         if (!target.startsWith("/p?") && !target.startsWith("/p/")) {
             out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
@@ -275,6 +304,26 @@ class ProxyServer(private val androidPosterCompat: Boolean = false) {
                 val finalUrl = resp.request.url.toString()
                 var contentType = resp.header("Content-Type") ?: guessType(finalUrl)
                 if (params["img"] == "1" && contentType.startsWith("application/octet-stream")) contentType = guessType(finalUrl)
+                if (params["img"] != "1" && (contentType.isBlank() || contentType.contains("octet-stream", true))) {
+                    val extGuess = guessType(finalUrl.substringBefore('?'))
+                    contentType = when {
+                        extGuess != contentType && extGuess.contains("video", true) -> extGuess
+                        finalUrl.substringBefore('?').endsWith(".mkv", true) -> "video/x-matroska"
+                        finalUrl.substringBefore('?').endsWith(".flv", true) -> "video/x-flv"
+                        else -> contentType
+                    }
+                }
+                if (params["img"] != "1" && resp.isSuccessful && method == "GET") {
+                    val headBytes = runCatching { resp.peekBody(16).bytes() }.getOrNull()
+                    if (headBytes != null && headBytes.size >= 3) {
+                        val b0 = headBytes[0].toInt() and 0xFF
+                        val b1 = headBytes[1].toInt() and 0xFF
+                        val b2 = headBytes[2].toInt() and 0xFF
+                        val b3 = if (headBytes.size > 3) headBytes[3].toInt() and 0xFF else 0
+                        if (b0 == 0x1A && b1 == 0x45 && b2 == 0xDF && b3 == 0xA3) contentType = "video/x-matroska"
+                        else if (b0 == 0x46 && b1 == 0x4C && b2 == 0x56) contentType = "video/x-flv"
+                    }
+                }
                 if (androidPosterCompat && params["img"] == "1" && resp.isSuccessful && method == "GET") {
                     // Windows streams the real body even when the CDN omits/mislabels the MIME type.
                     // Android WebView is less forgiving, so advertise the detected image MIME.
@@ -331,6 +380,7 @@ class ProxyServer(private val androidPosterCompat: Boolean = false) {
                         if (n < 0) break
                         meter.add(params["meter"],n)
                         out.write(buf, 0, n)
+                        out.flush()
                     }
                 }
                 out.flush()
@@ -389,6 +439,254 @@ class ProxyServer(private val androidPosterCompat: Boolean = false) {
         }
     }
 
+    private fun handlePluginProxy(socket: Socket, method: String, target: String, clientHeaders: Map<String, String>) {
+        socket.soTimeout = 90000
+        val out = java.io.BufferedOutputStream(socket.getOutputStream(), 65536)
+        val params = HashMap<String, String>()
+        for (kv in target.substringAfter('?', "").split("&")) {
+            if (kv.isEmpty()) continue
+            val idx = kv.indexOf('=')
+            try {
+                if (idx > 0) params[URLDecoder.decode(kv.substring(0, idx), "UTF-8")] = URLDecoder.decode(kv.substring(idx + 1), "UTF-8")
+            } catch (_: Throwable) {}
+        }
+        fun writeHead(code: Int, mime: String, len: Long, extra: Map<String, String>) {
+            val reasonTxt = when (code) { 200 -> "OK"; 206 -> "Partial Content"; 503 -> "Service Unavailable"; 416 -> "Range Not Satisfiable"; 404 -> "Not Found"; 403 -> "Forbidden"; 502 -> "Bad Gateway"; else -> "OK" }
+            val sb = StringBuilder()
+            sb.append("HTTP/1.1 ").append(code).append(' ').append(reasonTxt).append("\r\n")
+            sb.append("Content-Type: ").append(mime).append("\r\n")
+            sb.append("Access-Control-Allow-Origin: *\r\n")
+            sb.append("Access-Control-Allow-Headers: Range,Content-Type,Authorization\r\n")
+            sb.append("Access-Control-Allow-Methods: GET,HEAD,OPTIONS\r\n")
+            sb.append("Accept-Ranges: bytes\r\n")
+            sb.append("Cache-Control: no-store\r\n")
+            sb.append("Connection: close\r\n")
+            if (len >= 0) sb.append("Content-Length: ").append(len).append("\r\n")
+            for ((k, v) in extra) if (k.isNotBlank() && !k.equals("Content-Length", true) && !k.equals("Connection", true) && !k.equals("Content-Type", true)) {
+                sb.append(k).append(": ").append(v).append("\r\n")
+            }
+            sb.append("\r\n")
+            out.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
+            out.flush()
+        }
+        if (method == "OPTIONS") { writeHead(200, "text/plain", 0, emptyMap()); return }
+
+        // 1:1 AVBox RemoteServer.handleProxy: merge HTTP headers (lowercase) then query params (query overrides)
+        val pluginParams = HashMap<String, String>()
+        for ((hk, hv) in clientHeaders) if (!pluginParams.containsKey(hk)) pluginParams[hk] = hv
+        clientHeaders["range"]?.let { pluginParams["range"] = it; pluginParams["Range"] = it }
+        clientHeaders["user-agent"]?.let { pluginParams["User-Agent"] = it }
+        clientHeaders["referer"]?.let { pluginParams["Referer"] = it }
+        clientHeaders["origin"]?.let { pluginParams["Origin"] = it }
+        pluginParams.putAll(params)
+
+        var rs: Array<Any?>? = null
+        if (params.containsKey("do") && params["do"] != "js" && params["do"] != "py") {
+            if (params["do"] == "check") { writeHead(200, "text/plain", 2, emptyMap()); if (method != "HEAD") { out.write(byteArrayOf(111, 107)); out.flush() }; return }
+            try {
+                val fut = java.util.concurrent.FutureTask { TvboxProxyRouter.proxyLocal(HashMap(pluginParams)) }
+                Thread(fut, "plugin-proxy-call").apply { isDaemon = true }.start()
+                rs = try { fut.get(14, java.util.concurrent.TimeUnit.SECONDS) } catch (t: Throwable) { fut.cancel(true); null }
+            } catch (_: Throwable) { rs = null }
+        } else if (params.containsKey("go")) {
+            try {
+                val fut = java.util.concurrent.FutureTask { com.github.avbox.osc.net.StreamProxy.proxy(pluginParams) }
+                Thread(fut, "plugin-stream-proxy").apply { isDaemon = true }.start()
+                rs = try { fut.get(14, java.util.concurrent.TimeUnit.SECONDS) } catch (t: Throwable) { fut.cancel(true); null }
+            } catch (_: Throwable) { rs = null }
+        }
+
+        // Plugin returned valid proxy array [code, mime, InputStream|ByteArray, headers?]
+        if (rs != null && rs.size >= 3 && rs[2] != null && rs[2] !is Int) {
+            try {
+                val code = (rs[0] as? Number)?.toInt() ?: 200
+                val mime = (rs[1] as? String)?.ifBlank { null } ?: "video/mp4"
+                val extra = HashMap<String, String>()
+                var declaredLen = -1L
+                if (rs.size >= 4 && rs[3] is Map<*, *>) {
+                    for ((k, v) in (rs[3] as Map<*, *>)) {
+                        val ks = k?.toString()?.trim() ?: continue
+                        val vs = v?.toString() ?: continue
+                        if (ks.isEmpty() || ks.equals("Connection", true) || ks.equals("Content-Type", true) || ks.equals("Transfer-Encoding", true)) continue
+                        if (ks.equals("Content-Length", true)) { declaredLen = vs.toLongOrNull() ?: -1L; continue }
+                        extra[ks] = vs
+                    }
+                }
+                if (rs[2] is ByteArray) {
+                    val b = rs[2] as ByteArray
+                    writeHead(code, mime, if (declaredLen >= 0) declaredLen else b.size.toLong(), extra)
+                    if (method != "HEAD") { out.write(b); out.flush() }
+                } else if (rs[2] is java.io.InputStream) {
+                    val rawIns = rs[2] as java.io.InputStream
+                    val probe = java.io.PushbackInputStream(rawIns, 1)
+                    val fb = try { probe.read() } catch (_: Throwable) { -1 }
+                    val eff = com.github.avbox.osc.net.ProxyResponsePolicy.effectiveStatus(code, mime, fb)
+                    if (eff != code || fb < 0 && code != 206 && declaredLen != 0L && code == 200 && mime.contains("mpegurl", true)) {
+                        try { probe.close() } catch (_: Throwable) {}
+                        writeHead(if (eff != code) eff else 503, "text/plain", 0, emptyMap())
+                        return
+                    }
+                    if (fb >= 0) probe.unread(fb)
+                    val respCode = if (code in listOf(200, 206)) code else code
+                    writeHead(respCode, mime, declaredLen, extra)
+                    if (method != "HEAD") {
+                        probe.use { stream ->
+                            val buf = ByteArray(65536)
+                            var remaining = if (declaredLen >= 0) declaredLen else -1L
+                            while (true) {
+                                val want = if (remaining >= 0) minOf(buf.size.toLong(), remaining).toInt() else buf.size
+                                if (want <= 0) break
+                                val n = stream.read(buf, 0, want)
+                                if (n <= 0) break
+                                out.write(buf, 0, n)
+                                out.flush()
+                                if (remaining >= 0) remaining -= n
+                            }
+                            out.flush()
+                        }
+                    } else probe.close()
+                } else {
+                    // rs[2] could be Int sentinel in some proxies; fallback below
+                    writeHead(code, mime, 0, extra)
+                }
+                return
+            } catch (se: Throwable) {
+                return
+            }
+        }
+
+        // Fallback: direct OkHttp streaming of the target url with Range + plugin headers
+        val rawUrl = params["url"] ?: ""
+        if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) {
+            try {
+                val reqB = Request.Builder().url(rawUrl).header("User-Agent", Http.DEFAULT_UA)
+                val hObj = params["header"]?.let { h ->
+                    runCatching { org.json.JSONObject(h) }.getOrNull()
+                }
+                if (hObj != null) {
+                    for (k in hObj.keys()) {
+                        val v = hObj.optString(k)
+                        if (v.isNotEmpty()) reqB.header(k, v)
+                    }
+                }
+                if (params.containsKey("cookie")) reqB.header("Cookie", params["cookie"]!!)
+                val range = clientHeaders["range"]
+                if (!range.isNullOrBlank()) reqB.header("Range", range)
+                val okClient = Http.client.newBuilder()
+                    .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                    .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+                    .build()
+                okClient.newCall(reqB.build()).execute().use { resp ->
+                    if (!resp.isSuccessful && resp.code != 206) { writeHead(if (resp.code == 416) 416 else 502, "text/plain", 0, emptyMap()); return }
+                    val body = resp.body ?: run { writeHead(502, "text/plain", 0, emptyMap()); return }
+                    val m = resp.header("Content-Type") ?: body.contentType()?.toString() ?: "video/mp4"
+                    val len = resp.header("Content-Length")?.toLongOrNull() ?: body.contentLength()
+                    val extra = HashMap<String, String>()
+                    resp.header("Content-Range")?.let { extra["Content-Range"] = it }
+                    if (!resp.header("Content-Disposition").isNullOrEmpty()) extra["Content-Disposition"] = resp.header("Content-Disposition")!!
+                    val clientRange = clientHeaders["range"]
+                    if (resp.code != 206 && !clientRange.isNullOrBlank() && !resp.header("Content-Type").orEmpty().lowercase().contains("text/html")) {
+                        val mRange = Regex("bytes=(\\d*)-(\\d*)").find(clientRange.trim())
+                        val reqStart = mRange?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+                        val reqEndArg = mRange?.groupValues?.getOrNull(2)?.toLongOrNull() ?: -1L
+                        // Cache upstream body to disk with progressive (download-while-serving) exact 206 slices
+                        try {
+                            val cacheDir = java.io.File(System.getProperty("java.io.tmpdir") ?: ".", "umovie-proxy-cache").apply { mkdirs() }
+                            val keyHex = Integer.toHexString(rawUrl.hashCode()) + "_" + rawUrl.length
+                            val partFile = java.io.File(cacheDir, "pc_$keyHex.part")
+                            val doneFile = java.io.File(cacheDir, "pc_$keyHex.done")
+                            val metaFile = java.io.File(cacheDir, "pc_$keyHex.meta")
+                            val state = proxyCacheState(keyHex, partFile, doneFile, metaFile, runCatching { body.contentLength() }.getOrDefault(-1L)) {
+                                java.io.FileOutputStream(partFile, false).use { fos ->
+                                    body.byteStream().use { st ->
+                                        val b = ByteArray(32768)
+                                        while (true) {
+                                            val n = st.read(b)
+                                            if (n < 0) break
+                                            fos.write(b, 0, n)
+                                        }
+                                    }
+                                    fos.flush()
+                                }
+                            }
+                            val totalHint = state.total
+                            val start = reqStart
+                            var waited = 0L
+                            while (waited < 45000L) {
+                                val curLen = if (partFile.isFile) partFile.length() else 0L
+                                val need = if (reqEndArg >= 0) reqEndArg + 1 else 4 * 1024 * 1024L
+                                if (state.finished || curLen >= minOf(need, if (state.total > 0) state.total else need)) break
+                                Thread.sleep(120)
+                                waited += 120
+                            }
+                            if (partFile.isFile) {
+                                val totalNow = when {
+                                    state.finished && state.total > 0 -> state.total
+                                    state.total > 0 -> state.total
+                                    else -> partFile.length()
+                                }
+                                if (totalNow > 0) {
+                                    val sPos = if (start in 0 until totalNow) start else 0L
+                                    val ePos = if (reqEndArg in sPos until totalNow) reqEndArg else (totalNow - 1)
+                                    val sendLen = ePos - sPos + 1
+                                    if (sendLen > 0 && (state.finished || partFile.length() >= minOf(totalNow, sPos + 256 * 1024L))) {
+                                        extra["Content-Range"] = "bytes $sPos-$ePos/$totalNow"
+                                        extra["Accept-Ranges"] = "bytes"
+                                        writeHead(206, m, sendLen, extra)
+                                        if (method != "HEAD") {
+                                            java.io.RandomAccessFile(partFile, "r").use { raf ->
+                                                raf.seek(sPos)
+                                                var remaining = sendLen
+                                                val buf = ByteArray(65536)
+                                                var idleRounds = 0
+                                                while (remaining > 0) {
+                                                    val avail = raf.length() - raf.filePointer
+                                                    if (avail <= 0) {
+                                                        if (state.finished || idleRounds > 200) break
+                                                        Thread.sleep(80); idleRounds++; continue
+                                                    }
+                                                    idleRounds = 0
+                                                    val n = raf.read(buf, 0, minOf(minOf(buf.size.toLong(), remaining), avail).toInt())
+                                                    if (n <= 0) { Thread.sleep(40); continue }
+                                                    out.write(buf, 0, n)
+                                                    out.flush()
+                                                    remaining -= n
+                                                }
+                                            }
+                                            out.flush()
+                                        }
+                                        return
+                                    }
+                                }
+                            }
+                        } catch (ce: Throwable) {
+                        }
+                    }
+                    writeHead(if (resp.code == 206) 206 else 200, m, len, extra)
+                    if (method != "HEAD") {
+                        val ins = body.byteStream()
+                        val buf = ByteArray(65536)
+                        var remaining = if (len >= 0) len else -1L
+                        while (true) {
+                            val want = if (remaining >= 0) minOf(buf.size.toLong(), remaining).toInt() else buf.size
+                            if (want <= 0) break
+                            val n = ins.read(buf, 0, want)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            if (remaining >= 0) { remaining -= n; if (remaining <= 0) break }
+                        }
+                        out.flush()
+                    }
+                    return
+                }
+            } catch (e: Throwable) {
+                try { writeHead(502, "text/plain", 0, emptyMap()) } catch (_: Throwable) {}
+                return
+            }
+        }
+        writeHead(502, "text/plain", 0, emptyMap())
+    }
+
     private fun reason(code: Int): String = when (code) {
         200 -> "OK"; 206 -> "Partial Content"; 301 -> "Moved Permanently"; 302 -> "Found"
         304 -> "Not Modified"; 400 -> "Bad Request"; 403 -> "Forbidden"; 404 -> "Not Found"
@@ -410,4 +708,55 @@ class ProxyServer(private val androidPosterCompat: Boolean = false) {
             prev = b
         }
     }
+}
+
+private class ProxyCacheDownloadState(
+    val partFile: java.io.File,
+    val doneFile: java.io.File,
+    val metaFile: java.io.File,
+    @Volatile var total: Long,
+    @Volatile var finished: Boolean
+)
+
+private val proxyCacheStates = java.util.concurrent.ConcurrentHashMap<String, ProxyCacheDownloadState>()
+
+private fun proxyCacheState(
+    key: String,
+    partFile: java.io.File,
+    doneFile: java.io.File,
+    metaFile: java.io.File,
+    expectedLen: Long = -1L,
+    download: () -> Unit
+): ProxyCacheDownloadState {
+    val totalFromMeta = runCatching { metaFile.readText().trim().toLongOrNull() }.getOrNull() ?: -1L
+    val isDone = doneFile.isFile && partFile.isFile
+    val existing = proxyCacheStates[key]
+    if (existing != null && (existing.finished || !isDone)) {
+        if (existing.finished && !isDone) {
+            existing.doneFile.delete()
+            proxyCacheStates.remove(key, existing)
+        } else return existing
+    }
+    val initState = ProxyCacheDownloadState(partFile, doneFile, metaFile, if (isDone) totalFromMeta else expectedLen, isDone)
+    val prev = proxyCacheStates.putIfAbsent(key, initState)
+    val state = prev ?: initState
+    if (prev == null && !isDone) {
+        runCatching { partFile.delete() }
+        Thread {
+            try {
+                download()
+                val len = partFile.length()
+                if (len > 0) {
+                    state.total = len
+                    metaFile.writeText(len.toString())
+                    doneFile.writeText("1")
+                }
+            } catch (_: Throwable) {
+            } finally {
+                if (state.total <= 0) state.total = partFile.length()
+                state.finished = true
+            }
+        }.apply { isDaemon = true; name = "umovie-proxy-cache"; start() }
+    }
+    return state
 }

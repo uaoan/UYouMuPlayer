@@ -153,7 +153,8 @@ var host = (function () {
         ecdhP256: function (priv, pub) { return byteCall("ecdhP256", [byteArg(priv), byteArg(pub)]); },
         hkdfSha256: function (secret, salt, info, length) { return byteCall("hkdfSha256", [byteArg(secret), byteArg(salt), byteArg(info), length]); },
         gzip: function (data) { return byteCall("gzip", [byteArg(data)]); },
-        gunzip: function (data) { return byteCall("gunzip", [byteArg(data)]); }
+        gunzip: function (data) { return byteCall("gunzip", [byteArg(data)]); },
+        youmuBridgeInfo: function () { return call("youmuBridgeInfo", []); }
     };
     return api;
 })();

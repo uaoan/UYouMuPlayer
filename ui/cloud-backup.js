@@ -57,7 +57,7 @@
         '</div>'+
       '</div>';
     var back=root.querySelector("#cb-back"),refreshBtn=root.querySelector("#cb-refresh"),loginBox=root.querySelector("#cb-login"),dash=root.querySelector("#cb-dash"),accountBox=root.querySelector("#cb-account"),autoBox=root.querySelector("#cb-auto-card"),backupBox=root.querySelector("#cb-backup-card"),listBox=root.querySelector("#cb-list-card");
-    var status=null,files=[],listLoading=false,backupBusy=false,restoreBusy="",parts=selectedParts(),counts=null;
+    var status=null,files=[],listLoading=false,backupBusy=false,restoreBusy="",deleteBusy="",parts=selectedParts(),counts=null;
     back.onclick=function(){Router.back();};
     function toastErr(e){var msg=(e&&e.message)||"操作失败";if(/登录状态已失效|尚未登录|重新登录/.test(msg)){showLogin(msg);}toast(msg);}
     function showLogin(msg){
@@ -156,12 +156,14 @@
           var isMain=f.name===(status&&status.fileName||"优幕云备份.zip");
           var timeText=isMain&&status.lastBackupAt?fmtTime(status.lastBackupAt):(f.time||"");
           var sub="备份时间："+(timeText||"未知")+" · "+fmtSize(f.sizeBytes||f.size);
-          return '<article class="cb-file'+(isMain?' main':'')+'"><div class="cb-file-ico">'+icon("folder")+'</div><div class="cb-file-copy"><strong>'+esc(f.name)+'</strong><small>'+esc(sub)+'</small></div><button type="button" class="btn cb-restore-btn" data-id="'+esc(f.id)+'"'+(restoreBusy?' disabled':'')+'>'+icon("download")+'<span>'+(restoreBusy===f.id?"恢复中…":"下载并恢复")+'</span></button></article>';
+          var locked=!!(restoreBusy||deleteBusy);
+          return '<article class="cb-file'+(isMain?' main':'')+'" data-file-id="'+esc(f.id)+'"><div class="cb-file-ico">'+icon("folder")+'</div><div class="cb-file-copy"><strong>'+esc(f.name)+'</strong><small>'+esc(sub)+'</small></div><div class="cb-file-actions"><button type="button" class="btn cb-restore-btn" data-id="'+esc(f.id)+'"'+(locked?' disabled':'')+'>'+icon("download")+'<span>'+(restoreBusy===f.id?"恢复中…":"下载并恢复")+'</span></button><button type="button" class="btn cb-delete-btn" data-id="'+esc(f.id)+'" aria-label="删除备份" title="删除备份"'+(locked?' disabled':'')+'>'+icon("trash")+'<span>'+(deleteBusy===f.id?"删除中…":"删除备份")+'</span></button></div></article>';
         }).join("");
       }
       listBox.innerHTML='<div class="cb-card-head"><div class="cb-card-title"><span class="cb-card-ico">'+icon("history")+'</span><div><strong>云端备份</strong><small>下载后自动解压，并覆盖当前本地对应数据</small></div></div><button type="button" class="icon-btn cb-list-refresh" title="刷新列表" aria-label="刷新云端备份列表">'+icon("refresh")+'</button></div><div class="cb-file-list">'+rows+'</div>';
       listBox.querySelector(".cb-list-refresh").onclick=loadList;
       listBox.querySelectorAll(".cb-restore-btn").forEach(function(b){b.onclick=function(){doRestore(b.getAttribute("data-id"));};});
+      listBox.querySelectorAll(".cb-delete-btn").forEach(function(b){b.onclick=function(){doDelete(b.getAttribute("data-id"));};});
     }
     function loadList(){
       if(!status||!status.loggedIn)return Promise.resolve();
@@ -180,6 +182,16 @@
             paintList();paintBackup();toast("恢复成功"+(bits.length?"："+bits.join("、"):"")+"，已覆盖本地数据");
           });
         }).catch(function(e){restoreBusy="";paintList();toastErr(e);});
+      });
+    }
+    function doDelete(id){
+      if(restoreBusy||deleteBusy)return;var f=files.find(function(x){return String(x.id)===String(id);});if(!f)return;
+      confirmDlg({title:"删除云端备份？",body:"将把“"+f.name+"”移入蓝奏云回收站。删除后该份云端备份将不再出现在列表中，本地数据不受影响。",danger:true,okText:"删除备份",cancelText:"取消"}).then(function(ok){
+        if(!ok)return;deleteBusy=String(id);paintList();
+        call("cloudBackup.delete",{fileId:String(id)}).then(function(){
+          deleteBusy="";files=files.filter(function(x){return String(x.id)!==String(id);});paintList();toast("已删除云端备份："+f.name);
+          call("cloudBackup.list").then(function(r){files=(r&&r.files)||[];paintList();}).catch(function(){});
+        }).catch(function(e){deleteBusy="";paintList();toastErr(e);});
       });
     }
     refreshBtn.onclick=function(){if(!status||!status.loggedIn)return;refreshBtn.classList.add("spinning");loadList().finally(function(){refreshBtn.classList.remove("spinning");});};

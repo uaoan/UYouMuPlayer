@@ -261,6 +261,16 @@ class MainActivity : ComponentActivity() {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
+    private fun statusBarTopPxCompat(): Int {
+        val density = resources.displayMetrics.density
+        val insets = contentFrame?.let { ViewCompat.getRootWindowInsets(it) }
+        val sb = insets?.getInsets(WindowInsetsCompat.Type.statusBars())?.top ?: 0
+        val cut = insets?.getInsets(WindowInsetsCompat.Type.displayCutout())?.top ?: 0
+        val resId = resources.getIdentifier("status_bar_height", "dimen", "android")
+        val fallback = if (resId > 0) resources.getDimensionPixelSize(resId) else (24 * density).toInt()
+        return maxOf(sb, cut, fallback)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Activity recreation (including a document picker) may restore the current route.
@@ -271,14 +281,13 @@ class MainActivity : ComponentActivity() {
         routeCheckpoint = restoreCheckpoint
         fileRecovery = if (sourcePickerPending) savedInstanceState?.getString("fileRecovery") ?: "{}" else "{}"
         getSharedPreferences("ui-checkpoint", MODE_PRIVATE).edit().clear().apply()
-        WebView.setWebContentsDebuggingEnabled(false)
+        WebView.setWebContentsDebuggingEnabled(true)
         pendingShortcut = shortcutPage(intent)
         core = AppCore.get(applicationContext)
         core.eventSink = { e, j -> emit(e, j) }
         core.webSniffer = { url, headers, timeoutMs -> sniffForMedia(url, headers, timeoutMs) }
-        core.tvboxEngine.context = applicationContext
-        val tvboxDexDir = File(cacheDir, "tvbox-dex").apply { mkdirs() }
-        core.tvboxEngine.jarClassLoader = { jar -> dalvik.system.DexClassLoader(jar.absolutePath, tvboxDexDir.absolutePath, null, javaClass.classLoader) }
+        TvboxRuntimeInit.setup(applicationContext, core)
+        com.github.avbox.osc.util.ActivityStack.getInstance().current = this
         startCacheServiceIfNeeded()
         audio = getSystemService(AUDIO_SERVICE) as AudioManager
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -312,20 +321,20 @@ class MainActivity : ComponentActivity() {
             val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             val left = if (immersivePlayback) 0 else safe.left
-            // Content is drawn edge-to-edge behind the transparent status bar. The web layer
-            // receives the status-bar inset and pads each page's top header instead.
+            // Transparent edge-to-edge status bar: WebView draws underneath it, headers apply var(--safe-t).
             val top = 0
-            val statusTop = insets.getInsets(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout()).top
+            val statusTop = if (immersivePlayback) insets.getInsets(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout()).top else statusBarTopPxCompat()
             val cssTop = statusTop / resources.displayMetrics.density
             if(playerEdgeToEdge)emit("playerInsets", JSONObject().put("top",cssTop).toString())
-            if(cssTop != statusInsetDp){
-                statusInsetDp = cssTop
-                emit("statusInset", JSONObject().put("top", cssTop).put("bottom", safe.bottom / resources.displayMetrics.density).toString())
+            val webSafeTop = cssTop
+            if(webSafeTop != statusInsetDp){
+                statusInsetDp = webSafeTop
+                emit("statusInset", JSONObject().put("top", webSafeTop).put("bottom", safe.bottom / resources.displayMetrics.density).toString())
             }
             val right = if (immersivePlayback) 0 else safe.right
             val bottom = if (immersivePlayback) 0 else maxOf(safe.bottom, ime.bottom)
             v.setPadding(left, top, right, bottom)
-            WindowInsetsCompat.CONSUMED
+            insets
         }
         val browser = WebView(this).apply {
             webView = this
@@ -431,6 +440,7 @@ class MainActivity : ComponentActivity() {
         startupPanel = recovery
         container.addView(recovery, FrameLayout.LayoutParams(-1, -1))
         setContentView(container)
+        registerPluginViewGuard()
         container.post { ViewCompat.requestApplyInsets(container); beginPageLoad() }
     }
 
@@ -481,6 +491,80 @@ class MainActivity : ComponentActivity() {
         runCatching { androidx.core.content.ContextCompat.startForegroundService(this,Intent(this,CacheService::class.java)) }
             .onFailure{startupLog("cache foreground service: "+it.message)}
     }
+
+    private val foreignPluginViews = java.util.concurrent.CopyOnWriteArrayList<android.view.View>()
+
+    private fun roundBg(color: Int, radiusPx: Float, strokeColor: Int = 0, strokePx: Int = 0): android.graphics.drawable.GradientDrawable {
+        return android.graphics.drawable.GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = radiusPx
+            if (strokePx > 0) setStroke(strokePx, strokeColor)
+        }
+    }
+
+    private fun styleForeignPluginView(rootV: android.view.View) {
+        runCatching {
+            val night = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
+            val cardColor = if (night) android.graphics.Color.rgb(28, 29, 36) else android.graphics.Color.WHITE
+            val lineColor = if (night) android.graphics.Color.rgb(58, 60, 72) else android.graphics.Color.rgb(232, 234, 240)
+            val textColor = if (night) android.graphics.Color.rgb(238, 239, 245) else android.graphics.Color.rgb(30, 33, 42)
+            val subBg = if (night) android.graphics.Color.rgb(44, 46, 58) else android.graphics.Color.rgb(244, 245, 248)
+            if (rootV is android.view.ViewGroup) {
+                rootV.background = roundBg(cardColor, 24f * resources.displayMetrics.density, lineColor, 2)
+                rootV.elevation = 18f * resources.displayMetrics.density
+            }
+            fun walk(v: android.view.View) {
+                if (v is android.widget.Button) {
+                    v.background = roundBg(android.graphics.Color.rgb(251, 114, 153), 14f * resources.displayMetrics.density)
+                    v.setTextColor(android.graphics.Color.WHITE)
+                    v.setPadding(28, 10, 28, 10)
+                } else if (v is android.widget.EditText) {
+                    v.background = roundBg(subBg, 12f * resources.displayMetrics.density)
+                    v.setTextColor(textColor)
+                    v.setHintTextColor(if (night) 0xFF9A9EAE.toInt() else 0xFF9A9EAE.toInt())
+                    v.setPadding(22, 10, 22, 10)
+                } else if (v is android.widget.TextView) {
+                    v.setTextColor(textColor)
+                }
+                if (v is android.view.ViewGroup) {
+                    for (i in 0 until v.childCount) walk(v.getChildAt(i))
+                }
+            }
+            walk(rootV)
+        }
+    }
+
+    private fun clearForeignPluginViews() {
+        runOnUiThread {
+            try {
+                foreignPluginViews.forEach { v ->
+                    try { (v.parent as? android.view.ViewGroup)?.removeView(v) } catch (_: Throwable) {}
+                }
+                foreignPluginViews.clear()
+                com.github.avbox.osc.util.ActivityStack.getInstance().current = this
+            } catch (_: Throwable) {}
+        }
+    }
+
+    private fun registerPluginViewGuard() {
+        runCatching {
+            val content = findViewById<android.view.ViewGroup>(android.R.id.content) ?: return
+            content.setOnHierarchyChangeListener(object : android.view.ViewGroup.OnHierarchyChangeListener {
+                override fun onChildViewAdded(parent: android.view.View?, child: android.view.View?) {
+                    try {
+                        if (child != null && child.id != android.R.id.content && child !is android.webkit.WebView && child.javaClass.name.startsWith("com.umovie").not() && child.javaClass.name.startsWith("android.widget.FrameLayout").not()) {
+                            foreignPluginViews.add(child)
+                            styleForeignPluginView(child)
+                        }
+                    } catch (_: Throwable) {}
+                }
+                override fun onChildViewRemoved(parent: android.view.View?, child: android.view.View?) {
+                    foreignPluginViews.remove(child)
+                }
+            })
+        }
+    }
+
     inner class Bridge {
         @JavascriptInterface
         fun readUiCheckpoint(): String = restoreCheckpoint.also { restoreCheckpoint = "" }
@@ -496,10 +580,14 @@ class MainActivity : ComponentActivity() {
                 return
             }
             scope.launch {
-                var result = core.dispatch(method, params)
-                if(method=="app.info")result=runCatching { JSONObject(result).apply{optJSONObject("data")?.put("androidSdk",android.os.Build.VERSION.SDK_INT)}.toString() }.getOrDefault(result)
-                if(method=="downloads.add"||method=="downloads.action"||method=="lan.send"||method=="lan.confirm")runOnUiThread { startCacheServiceIfNeeded() }
-                resolve(id, result)
+                try {
+                    var result = core.dispatch(method, params)
+                    if(method=="app.info")result=runCatching { JSONObject(result).apply{optJSONObject("data")?.put("androidSdk",android.os.Build.VERSION.SDK_INT)}.toString() }.getOrDefault(result)
+                    if(method=="downloads.add"||method=="downloads.action"||method=="lan.send"||method=="lan.confirm")runOnUiThread { runCatching { startCacheServiceIfNeeded() } }
+                    resolve(id, result)
+                } catch (t: Throwable) {
+                    runCatching { resolve(id, JSONObject().put("ok", false).put("error", t.message ?: "内部处理异常").toString()) }
+                }
             }
         }
     }
@@ -518,10 +606,320 @@ class MainActivity : ComponentActivity() {
                 if(pendingExport!=null){resolve(id,JSONObject().put("ok",false).put("error","已有保存窗口").toString());return@runOnUiThread}
                 pendingExport=p.optString("text");runCatching{savePicker.launch(if(p.optString("kind")=="layout")"调整界面.json" else "优幕-观看记录-${System.currentTimeMillis()}.json");ok(id,true)}.onFailure{pendingExport=null;resolve(id,JSONObject().put("ok",false).put("error",it.message).toString())}
             }
-            "device.openExternal" -> runOnUiThread {
-                runCatching { val uri=Uri.parse(p.getString("url"));require(uri.scheme in listOf("https","http")&&!uri.host.isNullOrBlank());startActivity(Intent(Intent.ACTION_VIEW,uri));ok(id,true) }.onFailure{resolve(id,JSONObject().put("ok",false).put("error","无法打开链接").toString())}
+                        "device.openPanApp" -> runOnUiThread {
+                try {
+                    val pan = p.optString("pan", "quark").lowercase()
+                    val metaMap = mapOf(
+                        "quark" to arrayOf("夸克", "com.quark.browser", "https://pan.quark.cn/"),
+                        "uc" to arrayOf("UC网盘", "com.UCMobile", "https://drive.uc.cn/"),
+                        "baidu" to arrayOf("百度网盘", "com.baidu.netdisk", "https://pan.baidu.com/wap/home"),
+                        "ali" to arrayOf("阿里云盘", "com.alicloud.databox", "https://www.alipan.com/drive/home"),
+                        "pan123" to arrayOf("123云盘", "com.mfcloudcalculate.networkdisk", "https://www.123pan.com/"),
+                        "guangya" to arrayOf("光鸭云盘", "com.guangya.pan", "https://www.guangyapan.com/"),
+                        "bili" to arrayOf("哔哩哔哩", "tv.danmaku.bili", "https://www.bilibili.com/")
+                    )
+                    val meta = metaMap[pan] ?: metaMap["quark"]!!
+                    val appName = meta[0]; var targetPkg = meta[1]; val url = meta[2]
+                    val pm = packageManager
+                    var installed = false
+                    runCatching { pm.getPackageInfo(targetPkg, 0)
+                        installed = true
+                    }
+                    if (!installed) {
+                        val alts = if (pan == "uc") listOf("com.UCMobile.intl") else if (pan == "pan123") listOf("com.pan123", "com.123pan") else emptyList()
+                        for (alt in alts) {
+                            runCatching { pm.getPackageInfo(alt, 0)
+                                installed = true
+                                targetPkg = alt
+                            }
+                            if (installed) break
+                        }
+                    }
+                    var opened = false
+                    if (installed) {
+                        val customAuthUrl = p.optString("authUrl", "").trim()
+                        val directUrls = ArrayList<String>()
+                        if (customAuthUrl.startsWith("https://") && (pan == "quark" || pan == "uc")) directUrls.add(customAuthUrl)
+                        // Official login/auth pages inside the APP (not just home)
+                        if (pan == "quark") directUrls.add("https://pan.quark.cn/")
+                        else if (pan == "uc") directUrls.add("https://drive.uc.cn/")
+                        directUrls.add(url)
+                        for (targetU in directUrls.distinct()) {
+                            runCatching {
+                                val itPkg = Intent(Intent.ACTION_VIEW, Uri.parse(targetU)).setPackage(targetPkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                if (itPkg.resolveActivity(pm) != null) { startActivity(itPkg); opened = true }
+                            }
+                            if (opened) break
+                        }
+                        if (!opened) {
+                            runCatching {
+                                val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(if (directUrls.size > 1) directUrls[directUrls.size - 1] else url)).addCategory(Intent.CATEGORY_BROWSABLE)
+                                val res = pm.queryIntentActivities(viewIntent, 0)
+                                val hit = res.firstOrNull { it.activityInfo?.packageName == targetPkg }
+                                if (hit != null) {
+                                    val it2 = Intent(Intent.ACTION_VIEW, viewIntent.data).setComponent(android.content.ComponentName(targetPkg, hit.activityInfo.name)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    startActivity(it2); opened = true
+                                }
+                            }
+                        }
+                        if (!opened) {
+                            val launch = pm.getLaunchIntentForPackage(targetPkg)
+                            if (launch != null) {
+                                runCatching { launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); startActivity(launch); opened = true }
+                            }
+                        }
+                    }
+                    ok(id, JSONObject().put("opened", opened).put("installed", installed).put("appName", appName).put("packageName", targetPkg))
+                } catch (t: Throwable) {
+                    ok(id, JSONObject().put("opened", false).put("installed", false).put("error", t.message ?: ""))
+                }
             }
-            "device.downloadUpdate", "device.installUpdate" -> resolve(id,JSONObject().put("ok",false).put("error","安卓版本不再在应用内安装更新，请通过官方发布渠道下载签名 APK").toString())
+            "device.panWebExchange" -> {
+                            val pan = p.optString("pan", "quark")
+                            val st = p.optString("serviceTicket", "")
+                            val cid = if (pan == "uc") "381" else "532"
+                            runOnUiThread {
+                                val handler = Handler(Looper.getMainLooper())
+                                val cm = android.webkit.CookieManager.getInstance()
+                                runCatching { cm.setAcceptCookie(true) }
+                                val wv = WebView(this@MainActivity)
+                                var done = false
+                                var step = 0
+                                fun collect(): String {
+                                    val urls = if (pan == "uc") listOf("https://drive.uc.cn/", "https://uop.quark.cn/") else listOf("https://pan.quark.cn/", "https://uop.quark.cn/")
+                                    val m = LinkedHashMap<String, String>()
+                                    for (u in urls) {
+                                        val ck = cm.getCookie(u).orEmpty()
+                                        for (part in ck.split(";")) {
+                                            val t = part.trim(); val eq = t.indexOf('=')
+                                            if (eq > 0) m[t.substring(0, eq)] = t.substring(eq + 1)
+                                        }
+                                    }
+                                    return m.entries.filter { it.value.isNotEmpty() }.joinToString("; ") { it.key + "=" + it.value }
+                                }
+                                val finishOk: (String) -> Unit = { ck ->
+                                    if (!done) {
+                                        done = true
+                                        runCatching { handler.removeCallbacksAndMessages(null) }
+                                        runCatching { contentFrame?.removeView(wv); wv.stopLoading(); wv.destroy() }
+                                        runCatching { core.tvboxEngine.panLoginManager.persistCookie(pan, ck, true) }
+                                        ok(id, JSONObject().put("saved", true).put("cookie", ck))
+                                    }
+                                }
+                                val finishFail: (String) -> Unit = { msg ->
+                                    if (!done) {
+                                        done = true
+                                        runCatching { handler.removeCallbacksAndMessages(null) }
+                                        runCatching { contentFrame?.removeView(wv); wv.stopLoading(); wv.destroy() }
+                                        ok(id, JSONObject().put("saved", false).put("error", msg))
+                                    }
+                                }
+                                val homeUrl = if (pan == "uc") "https://drive.uc.cn/" else "https://pan.quark.cn/"
+                                val exchangeUrl = (if (pan == "uc") "https://drive.uc.cn/account/info?st=" else "https://pan.quark.cn/account/info?st=") + java.net.URLEncoder.encode(st, "UTF-8") + "&lw=scan&fr=pc&platform=pc"
+                                lateinit var tryHarvest: (Int) -> Unit
+                                tryHarvest = { attempt ->
+                                    if (!done) {
+                                        val ck = collect()
+                                        val valid = ck.contains("kps=") || ck.contains("__kps=") || ck.contains("__pus=") || ck.contains("__puus=")
+                                        if (valid) finishOk(ck)
+                                        else if (attempt >= 7) finishFail("WebView 兑换后暂未获取到登录 Cookie")
+                                        else {
+                                            if (st.isNotEmpty() && attempt == 1) {
+                                                wv.loadUrl(exchangeUrl)
+                                                handler.postDelayed({ if (!done) tryHarvest(attempt + 1) }, 2500)
+                                            } else {
+                                                wv.loadUrl(homeUrl)
+                                                handler.postDelayed({ if (!done) tryHarvest(attempt + 1) }, 1800)
+                                            }
+                                        }
+                                    }
+                                }
+                                wv.layoutParams = FrameLayout.LayoutParams(8, 8).apply { leftMargin = 2; topMargin = 2 }
+                                wv.alpha = 1.0f
+                                wv.settings.javaScriptEnabled = true
+                                wv.settings.domStorageEnabled = true
+                                wv.settings.databaseEnabled = true
+                                runCatching { cm.setAcceptThirdPartyCookies(wv, true) }
+                                wv.webViewClient = object : WebViewClient() {
+                                    override fun onPageFinished(view: WebView?, url: String?) {
+                                        super.onPageFinished(view, url)
+                                        if (step == 0) {
+                                            step = 1
+                                            view?.postDelayed({ if (!done) view.loadUrl(homeUrl) }, 900)
+                                            view?.postDelayed({ if (!done) tryHarvest(1) }, 2800)
+                                        }
+                                    }
+                                }
+                                contentFrame?.addView(wv)
+                                handler.postDelayed({ finishFail("网页兑换超时") }, 20000)
+                                if (st.isNotEmpty()) {
+                                    wv.loadUrl(exchangeUrl)
+                                } else {
+                                    step = 1
+                                    wv.loadUrl(homeUrl)
+                                    handler.postDelayed({ if (!done) tryHarvest(1) }, 2500)
+                                }
+                            }
+                        }
+                        "device.webDialog" -> runOnUiThread {
+                try {
+                    val url = p.optString("url").trim()
+                    if (url.isEmpty()) { resolve(id, JSONObject().put("ok", false).put("error", "链接为空").toString()); return@runOnUiThread }
+                    val act = this
+                    val pan = p.optString("pan", "")
+                    val checkUrls = arrayListOf(url)
+                    val cu = p.optJSONArray("checkUrls")
+                    if (cu != null) for (i in 0 until cu.length()) { val s = cu.optString(i); if (s.isNotBlank() && !checkUrls.contains(s)) checkUrls.add(s) }
+                    if (pan == "quark" || pan == "uc" || pan.isEmpty()) {
+                        for (u in listOf("https://pan.quark.cn/", "https://drive.uc.cn/", "https://uop.quark.cn/")) if (!checkUrls.contains(u)) checkUrls.add(u)
+                    }
+                    val dlg = android.app.Dialog(act, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+                    val rootLayout = android.widget.LinearLayout(act).apply {
+                        orientation = android.widget.LinearLayout.VERTICAL
+                        setBackgroundColor(android.graphics.Color.WHITE)
+                    }
+                    val bar = android.widget.LinearLayout(act).apply {
+                        orientation = android.widget.LinearLayout.HORIZONTAL
+                        gravity = android.view.Gravity.CENTER_VERTICAL
+                        setPadding(28, 16, 28, 16)
+                        setBackgroundColor(android.graphics.Color.rgb(248, 249, 252))
+                    }
+                    val titleView = android.widget.TextView(act).apply { text = p.optString("title", "网页授权"); textSize = 16f; setTextColor(android.graphics.Color.rgb(25,28,38)); typeface = android.graphics.Typeface.DEFAULT_BOLD }
+                    bar.addView(titleView, android.widget.LinearLayout.LayoutParams(0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                    val doneBtn = android.widget.Button(act).apply { text = "完成授权"; textSize = 14f; setTextColor(android.graphics.Color.WHITE); setBackgroundColor(android.graphics.Color.rgb(251, 114, 153)) }
+                    bar.addView(doneBtn, android.widget.LinearLayout.LayoutParams(android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = 16 })
+                    val closeBtn = android.widget.Button(act).apply { text = "关闭"; textSize = 14f }
+                    bar.addView(closeBtn)
+                    rootLayout.addView(bar)
+                    val wv = android.webkit.WebView(act)
+                    wv.settings.javaScriptEnabled = true
+                    wv.settings.domStorageEnabled = true
+                    wv.settings.databaseEnabled = true
+                    wv.settings.allowFileAccess = true
+                    wv.settings.builtInZoomControls = true
+                    wv.settings.displayZoomControls = false
+                    try { wv.settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW } catch (_: Throwable) {}
+                    val cm = android.webkit.CookieManager.getInstance()
+                    cm.setAcceptCookie(true)
+                    try { cm.setAcceptThirdPartyCookies(wv, true) } catch (_: Throwable) {}
+                    val cookieRaw = p.optString("cookie", "")
+                    if (cookieRaw.isNotEmpty()) {
+                        cookieRaw.split("\n", "; ").forEach { line -> if (line.isNotBlank()) runCatching { cm.setCookie(url, line.trim()) } }
+                    }
+                    val cookiesArr = p.optJSONArray("cookies")
+                    if (cookiesArr != null) {
+                        for (i in 0 until cookiesArr.length()) {
+                            val item = cookiesArr.optJSONObject(i)
+                            if (item != null) {
+                                val cstr = item.optString("name") + "=" + item.optString("value") + "; domain=" + (item.optString("domain").ifEmpty { Uri.parse(url).host ?: "" }) + "; path=" + item.optString("path", "/")
+                                runCatching { cm.setCookie(url, cstr) }
+                            } else {
+                                val cs = cookiesArr.optString(i)
+                                if (cs.isNotEmpty()) runCatching { cm.setCookie(url, cs) }
+                            }
+                        }
+                    }
+                    rootLayout.addView(wv, android.widget.LinearLayout.LayoutParams(android.widget.LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+                    dlg.setContentView(rootLayout)
+                    val done = java.util.concurrent.atomic.AtomicBoolean(false)
+                    val handler = android.os.Handler(android.os.Looper.getMainLooper())
+
+                    fun collectMergedCookie(): String {
+                        val map = LinkedHashMap<String, String>()
+                        for (u in checkUrls) {
+                            val ck = runCatching { cm.getCookie(u) }.getOrNull() ?: continue
+                            for (part in ck.split(";")) {
+                                val t = part.trim(); val eq = t.indexOf('=')
+                                if (eq > 0) map[t.substring(0, eq).trim()] = t.substring(eq + 1).trim()
+                            }
+                        }
+                        return map.entries.joinToString("; ") { it.key + "=" + it.value }
+                    }
+
+                    fun isLoggedInCk(ck: String): Boolean {
+                        if (ck.length < 6) return false
+                        return when (pan) {
+                            "quark", "uc" -> ck.contains("kps=") || ck.contains("__kps=") || ck.contains("__pus=") || ck.contains("__puus=")
+                            "baidu" -> ck.contains("BDUSS=")
+                            "bili" -> ck.contains("SESSDATA=")
+                            "ali" -> ck.contains("cookie_token=") || ck.contains("refresh_token=")
+                            else -> ck.contains("token=") || ck.contains("cookie_token=") || ck.length > 40
+                        }
+                    }
+
+                    val finishCb: (String, Boolean) -> Unit = { ckStr, loggedIn ->
+                        if (done.compareAndSet(false, true)) {
+                            try { handler.removeCallbacksAndMessages(null) } catch (_: Throwable) {}
+                            runCatching { cm.flush() }
+                            runCatching { wv.stopLoading(); wv.destroy() }
+                            try { resolve(id, JSONObject().put("ok", true).put("closed", !loggedIn).put("loggedIn", loggedIn).put("cookie", ckStr).toString()) } catch (_: Throwable) {}
+                        }
+                    }
+                    val watchGroups = ArrayList<Pair<String, List<String>>>()
+                    val wArr = p.optJSONArray("watch")
+                    if (wArr != null) {
+                        for (i in 0 until wArr.length()) {
+                            val wo = wArr.optJSONObject(i) ?: continue
+                            val wu = wo.optString("url").ifEmpty { url }
+                            val ks = ArrayList<String>()
+                            val ka = wo.optJSONArray("keys")
+                            if (ka != null) for (j in 0 until ka.length()) { val k = ka.optString(j); if (k.isNotBlank()) ks.add(k) }
+                            if (ks.isNotEmpty()) { watchGroups.add(Pair(wu, ks)); if (!checkUrls.contains(wu)) checkUrls.add(wu) }
+                        }
+                    }
+                    fun readVals(u: String): Map<String, String> {
+                        val m = LinkedHashMap<String, String>()
+                        val ck = runCatching { cm.getCookie(u) }.getOrNull().orEmpty()
+                        for (part in ck.split(";")) { val t = part.trim(); val eq = t.indexOf('='); if (eq > 0) m[t.substring(0, eq).trim()] = t.substring(eq + 1).trim() }
+                        return m
+                    }
+                    var baselineWatch: Map<Pair<String, List<String>>, Map<String, String>>? = null
+                    var baselineMainCk: String? = null
+                    var ticks = 0
+                    val pollTask = object : Runnable {
+                        override fun run() {
+                            if (done.get() || !dlg.isShowing) return
+                            ticks++
+                            if (baselineWatch == null && ticks >= 2) {
+                                baselineWatch = watchGroups.associateWith { readVals(it.first) }
+                                baselineMainCk = collectMergedCookie()
+                            }
+                            val ckStr = collectMergedCookie()
+                            val baseM = baselineMainCk
+                            val watchHit = watchGroups.isNotEmpty() && baselineWatch != null && watchGroups.any { g ->
+                                val cur = readVals(g.first); val ini = baselineWatch!![g] ?: emptyMap()
+                                g.second.all { cur[it].orEmpty().isNotEmpty() } && g.second.any { cur[it].orEmpty() != ini[it].orEmpty() }
+                            }
+                            val panFreshHit = pan.isNotEmpty() && isLoggedInCk(ckStr) && (baseM == null || !isLoggedInCk(baseM) || ckStr != baseM)
+                            if (watchHit || panFreshHit) {
+                                finishCb(ckStr, true)
+                                runCatching { dlg.dismiss() }
+                                return
+                            }
+                            handler.postDelayed(this, 1300L)
+                        }
+                    }
+                    doneBtn.setOnClickListener {
+                        val ckStr = collectMergedCookie()
+                        finishCb(ckStr, isLoggedInCk(ckStr))
+                        dlg.dismiss()
+                    }
+                    closeBtn.setOnClickListener { dlg.dismiss() }
+                    dlg.setOnDismissListener { finishCb(collectMergedCookie(), false) }
+                    wv.loadUrl(url)
+                    dlg.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.WHITE))
+                    val dm = resources.displayMetrics
+                    dlg.show()
+                    dlg.window?.setLayout(dm.widthPixels, (dm.heightPixels * 0.88).toInt())
+                    handler.postDelayed(pollTask, 1400L)
+                } catch (t: Throwable) {
+                    resolve(id, JSONObject().put("ok", false).put("error", t.message ?: "无法打开网页").toString())
+                }
+            }
+            "device.routeChanged" -> runOnUiThread {
+                clearForeignPluginViews()
+                ok(id, true)
+            }
             "device.haptic" -> runOnUiThread {
                 val kind = if(p.optString("kind")=="long") android.view.HapticFeedbackConstants.LONG_PRESS else android.view.HapticFeedbackConstants.CLOCK_TICK
                 val performed=webView?.performHapticFeedback(kind)?:false
@@ -574,6 +972,23 @@ class MainActivity : ComponentActivity() {
                     intent.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI,android.provider.DocumentsContract.buildDocumentUri("$packageName.cache.documents","cache"))
                     cachePicker.launch(intent);ok(id,true)
                 }.onFailure { resolve(id,JSONObject().put("ok",false).put("error","设备没有可用文件管理器").toString()) }
+            }
+            "device.openExternal" -> runOnUiThread {
+                val url = p.optString("url").trim()
+                if (url.isBlank()) { ok(id, false); return@runOnUiThread }
+                runCatching {
+                    val it = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    startActivity(it)
+                    ok(id, true)
+                }.onFailure {
+                    runCatching {
+                        val raw = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        startActivity(raw)
+                        ok(id, true)
+                    }.onFailure { e ->
+                        resolve(id, JSONObject().put("ok", false).put("error", "无法打开浏览器：" + (e.message ?: "")).toString())
+                    }
+                }
             }
             "device.copy" -> runOnUiThread {
                 val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -636,23 +1051,19 @@ class MainActivity : ComponentActivity() {
                     window.isStatusBarContrastEnforced = false
                     window.isNavigationBarContrastEnforced = false
                 }
-                if (playerEdgeToEdge) WindowInsetsControllerCompat(window,window.decorView).isAppearanceLightStatusBars = false
-                else {
-                    // Restore theme icons using the last requested system-bar appearance.
-                    WindowInsetsControllerCompat(window,window.decorView).isAppearanceLightStatusBars = lightStatusBars
-                }
+                WindowInsetsControllerCompat(window,window.decorView).isAppearanceLightStatusBars = if (immersivePlayback) false else lightStatusBars
                 applyPlaybackBackground()
-                val inset = contentFrame?.let { ViewCompat.getRootWindowInsets(it) }?.getInsets(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout())?.top ?: 0
-                if(playerEdgeToEdge) contentFrame?.let { it.setPadding(it.paddingLeft,0,it.paddingRight,it.paddingBottom) }
+                val inset = if (immersivePlayback) (contentFrame?.let { ViewCompat.getRootWindowInsets(it) }?.getInsets(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout())?.top ?: 0) else statusBarTopPxCompat()
                 contentFrame?.let { ViewCompat.requestApplyInsets(it) }
-                ok(id,JSONObject().put("top",if(playerEdgeToEdge && !immersivePlayback)inset/resources.displayMetrics.density else 0f))
+                ok(id,JSONObject().put("top",inset/resources.displayMetrics.density).put("bottom", 0))
             }
             "device.statusInset" -> {
                 val insets = contentFrame?.let { ViewCompat.getRootWindowInsets(it) }
-                val top = (insets?.getInsets(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout())?.top ?: 0) / resources.displayMetrics.density
+                val top = (if (immersivePlayback) (insets?.getInsets(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout())?.top ?: 0) else statusBarTopPxCompat()) / resources.displayMetrics.density
                 val bottom = (insets?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0) / resources.displayMetrics.density
-                if (top != statusInsetDp) statusInsetDp = top
-                ok(id, JSONObject().put("top", top).put("bottom", bottom))
+                val webTop = top
+                if (webTop != statusInsetDp) statusInsetDp = webTop
+                ok(id, JSONObject().put("top", webTop).put("bottom", bottom))
             }
             "device.systemBars" -> {
                 val light = p.optBoolean("light", false)
@@ -662,7 +1073,7 @@ class MainActivity : ComponentActivity() {
                     themeBackground = bg
                     applyPlaybackBackground()
                     WindowInsetsControllerCompat(window, window.decorView).apply {
-                        isAppearanceLightStatusBars = light && !playerEdgeToEdge
+                        isAppearanceLightStatusBars = if (immersivePlayback) false else light
                         isAppearanceLightNavigationBars = light
                     }
                 }
@@ -695,6 +1106,17 @@ class MainActivity : ComponentActivity() {
             }
             "device.exportLiveSources" -> {
                 ok(id,true);scope.launch { try { val a=p.getJSONArray("ids");val bytes=core.liveSources.zip((0 until a.length()).map{a.getString(it)}.toSet());runOnUiThread { if(pendingModuleZip!=null){emit("liveSourcesExported",JSONObject().put("error","已有导出窗口").toString());return@runOnUiThread};try{pendingModuleZip=bytes;moduleExportEvent="liveSourcesExported";moduleSavePicker.launch("优幕-直播源.zip")}catch(e:Throwable){pendingModuleZip=null;moduleExportEvent="moduleExported";emit("liveSourcesExported",JSONObject().put("error",e.message?:"导出失败").toString())} } }catch(e:Throwable){emit("liveSourcesExported",JSONObject().put("error",e.message?:"导出失败").toString())} }
+            }
+            "device.exportThemeZip" -> {
+                ok(id,true)
+                val rawName=p.optString("name").ifBlank{"优幕-主题.zip"}.replace(Regex("[\\\\/:*?\"<>|]"),"_")
+                val defName=if(rawName.endsWith(".zip",true))rawName else "$rawName.zip"
+                runOnUiThread { try {
+                    if(pendingModuleZip!=null){emit("themeExported",JSONObject().put("error","已有导出窗口").toString());return@runOnUiThread}
+                    pendingModuleZip=android.util.Base64.decode(p.optString("base64"),android.util.Base64.DEFAULT)
+                    moduleExportEvent="themeExported"
+                    moduleSavePicker.launch(defName)
+                }catch(e:Throwable){pendingModuleZip=null;emit("themeExported",JSONObject().put("error",e.message?:"导出失败").toString())} }
             }
             "device.exportModules" -> {
                 ok(id,true);scope.launch { try { val a=p.getJSONArray("ids");val ids=(0 until a.length()).map{a.getString(it)};val bundle=core.modules.exportBundle(ids);val bytes=bundle.bytes;runOnUiThread{if(pendingModuleZip!=null){emit("moduleExported",JSONObject().put("error","已有导出窗口").toString());return@runOnUiThread};try{pendingModuleZip=bytes;moduleExportEvent="moduleExported";moduleSavePicker.launch(bundle.fileName)}catch(e:Throwable){pendingModuleZip=null;emit("moduleExported",JSONObject().put("error",e.message?:"导出失败").toString())}} }catch(e:Throwable){emit("moduleExported",JSONObject().put("error",e.message?:"导出失败").toString())} }
@@ -777,11 +1199,12 @@ class MainActivity : ComponentActivity() {
         }
     }
     private fun applyPlaybackBackground() {
-        val bg = if(immersivePlayback || playerEdgeToEdge) android.graphics.Color.BLACK else themeBackground
+        val bg = if(immersivePlayback) android.graphics.Color.BLACK else themeBackground
         contentFrame?.setBackgroundColor(bg)
         exo?.setOpaqueBackground(bg) ?: webView?.setBackgroundColor(bg)
     }
     override fun onResume() {
+        com.github.avbox.osc.util.ActivityStack.getInstance().current = this
         super.onResume()
         activityForeground = true
         restoreSystemBrightness()
@@ -797,6 +1220,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        if (com.github.avbox.osc.util.ActivityStack.getInstance().current === this) com.github.avbox.osc.util.ActivityStack.getInstance().current = null
         if(::core.isInitialized){core.stopLanUi();if(isFinishing)core.logvar.stop()}
         exo?.close(); exo = null
         startupGeneration++

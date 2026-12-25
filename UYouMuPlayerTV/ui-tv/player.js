@@ -23,10 +23,10 @@ var Player = {
 };
 
 // Every ordinary episode switch checks the current download index, not a stale UI badge.
-function resolveEpisodeMedia(source,drama,chapter,index,requestId,sessionId,explicitCache,watchMedia,isCurrent){
+function resolveEpisodeMedia(source,drama,chapter,index,requestId,sessionId,explicitCache,watchMedia,isCurrent,preferPan){
   function valid(){if(isCurrent&&!isCurrent())throw Error("播放请求已取消");}
   function local(id){valid();return call("downloads.play",{id:id}).then(function(m){return {url:m.url,hls:!!m.hls,partial:!!m.partial,offline:true,offlineCacheId:id};});}
-  function network(){valid();return call("source.resolve",{source:source,dramaId:drama.id,dramaTitle:drama.title||drama.name||"",index:index+1,chapter:chapter,clientRequestId:requestId,clientSessionId:sessionId});}
+  function network(){valid();return call("source.resolve",{source:source,dramaId:drama.id,dramaTitle:drama.title||drama.name||"",index:index+1,chapter:chapter,preferPan:preferPan||"",clientRequestId:requestId,clientSessionId:sessionId});}
   if(watchMedia)return call("watch.media",watchMedia).then(function(m){return {url:m.url,hls:m.hls,offline:true,watchRemote:true};});
   if(explicitCache)return local(chapter.offlineCacheId||explicitCache);
   return call("downloads.list").then(function(tasks){valid();var key=cacheIdentity(source,drama,chapter),match=(tasks||[]).find(function(t){return t.status==="completed"&&cacheIdentity(t.source,t.drama,t.chapter)===key;});return match?local(match.id):network();});
@@ -109,6 +109,7 @@ Player.mount = function (root, params) {
     '<div class="p-loading" id="p-loading"><div class="spinner"></div><span id="buffer-caption">加载中…</span><span id="buffer-speed" class="buffer-speed"></span></div>' +
     '<div class="p-error" id="p-error"><div id="err-msg"></div><div style="display:flex;gap:8px">' +
     '<button class="btn btn-sm btn-primary" id="err-retry">重试</button>' +
+    '<button class="btn btn-sm btn-primary" id="err-pan" style="display:none">扫码登录网盘</button>' +
     '<button class="btn btn-sm" id="err-line" style="display:none">切换线路</button>' +
     '<button class="btn btn-sm" id="err-copy">复制链接</button><button class="btn btn-sm" id="err-back">返回</button></div></div>' +
     "</div>" +
@@ -431,7 +432,27 @@ Player.mount = function (root, params) {
   }
   function inferMediaKind(){if(st.transitioning||st.mediaKind==="live"||native)return;if(video.duration===Infinity)setMediaKind("live");else if(Number.isFinite(video.duration)&&video.duration>0&&st.mediaKind!=="video")setMediaKind("video");}
   function confirmPlayback(){if(st.destroyed||st.transitioning)return;clearTimeout(st.loadTimeout);st.mediaReady=true;$("p-error").classList.remove("show");inferMediaKind();}
-  function closeExternal(){var e=st.externalEngine;st.externalEngine=null;if(e){try{st.externalCleanup=Promise.resolve(e.destroy()).catch(function(){});}catch(_){st.externalCleanup=Promise.resolve();}}return st.externalCleanup||Promise.resolve();}
+  function destroyMpegts() {
+    var m = st.mpegts; st.mpegts = null;
+    if (m) {
+      try { m.unload(); } catch (_) {}
+      try { m.detachMediaElement(); } catch (_) {}
+      try { m.destroy(); } catch (_) {}
+    }
+  }
+  function closeExternal(){ destroyMpegts(); var e=st.externalEngine;st.externalEngine=null;if(e){try{st.externalCleanup=Promise.resolve(e.destroy()).catch(function(){});}catch(_){st.externalCleanup=Promise.resolve();}}return st.externalCleanup||Promise.resolve();}
+  var bundledDashPromise=null;
+  function loadBundledDash(){
+    if(window.dashjs&&window.dashjs.MediaPlayer)return Promise.resolve(window.dashjs);
+    if(bundledDashPromise)return bundledDashPromise;
+    bundledDashPromise=new Promise(function(resolve,reject){
+      var s=document.createElement("script");s.src="vendor/dash.all.min.js";
+      s.onload=function(){if(window.dashjs)resolve(window.dashjs);else{bundledDashPromise=null;reject(Error("内置 DASH 内核未初始化")); }};
+      s.onerror=function(){bundledDashPromise=null;reject(Error("内置 DASH 内核加载失败"));};
+      document.head.appendChild(s);
+    });
+    return bundledDashPromise;
+  }
   function dashMedia(m){return /dash|\bmpd\b/i.test(m.type||m.mimeType||"")||/\.mpd(?:[?#]|$)/i.test(m.url||"");}
   function proxyEngineUrl(raw,media){var u=new URL(raw,media.url);if(u.origin===App.proxyBase)return u.href;if(!/^https?:$/.test(u.protocol))return raw;
     var cred=media.credentials||{},ref=cred.referer||media.referer||st.chapter.referer||"",headers=Object.assign({},media.headers||{});if(cred.userAgent||media.userAgent)headers["User-Agent"]=cred.userAgent||media.userAgent;if(cred.cookie||media.cookie)headers.Cookie=cred.cookie||media.cookie;if(cred.origin)headers.Origin=cred.origin;
@@ -869,7 +890,37 @@ Player.mount = function (root, params) {
     $("p-error").classList.add("show");
     $("err-line").style.display = st.variants.length > 1 ? "" : "none";
     setLoading(false);$("buffer-caption").textContent="缓冲失败";
+    var pmsg = String(msg || "");
+    var panSpecRe = /夸克|quark|uc网盘|UC网盘|百度网盘|baidu|阿里(云盘|网盘)|alipan|aliyundrive|123(网盘|云盘)|115(网盘|云盘)?|光鸭|guangya|天翼云盘|蓝奏/i;
+    var explicitKey = st._lastResolvePanKey || "";
+    var panErr = !!explicitKey || panSpecRe.test(pmsg);
+    var isTvSrcPlay = false;
+    try { isTvSrcPlay = !!(window.TvBox && TvBox.isTvBoxSource(st.source)); } catch (_) {}
+    if (panErr && $("err-pan")) {
+      if (!st.panLoginKey || st.panLoginKey === "quark") {
+        if (/夸克|quark/i.test(pmsg)) st.panLoginKey = "quark";
+        else if (/百度|baidu/i.test(pmsg)) st.panLoginKey = "baidu";
+        else if (/UC网盘|uc盘/i.test(pmsg)) st.panLoginKey = "uc";
+        else if (/光鸭|guangya/i.test(pmsg)) st.panLoginKey = "guangya";
+        else if (/阿里|aliyun|alipan/i.test(pmsg)) st.panLoginKey = "ali";
+        else if (/115/.test(pmsg)) st.panLoginKey = "115";
+        else if (/123/.test(pmsg)) st.panLoginKey = "123";
+        if (!st.panLoginKey && explicitKey) st.panLoginKey = explicitKey;
+      }
+      $("err-pan").style.display = st.panLoginKey ? "" : "none";
+      // Only auto-pop for TVBOX cloud sources or explicit panKey; never on generic 初始化异常/插件执行异常/验证 messages.
+      if (st.panLoginKey && (explicitKey || isTvSrcPlay) && st._panAutoKey !== st.requestId) {
+        st._panAutoKey = st.requestId;
+        setTimeout(function () { if (!st.destroyed && $("p-error").classList.contains("show")) st.openPanLogin(); }, 500);
+      }
+    } else if ($("err-pan")) {
+      $("err-pan").style.display = "none";
+    }
   }
+  st.openPanLogin = function () {
+    if (typeof window.openPanQrLoginModal === "function") return window.openPanQrLoginModal(st.panLoginKey || "quark", {});
+  };
+  if ($("err-pan")) $("err-pan").onclick = function () { st.openPanLogin(); };
   $("err-retry").onclick = function () { $("p-error").classList.remove("show"); loadEpisode(); };
   $("err-copy").onclick = copyLink;
   $("err-back").onclick = function () { Player.handleBack(); };
@@ -899,19 +950,99 @@ Player.mount = function (root, params) {
     attach(st.variants[st.lineIndex],true,"exo");
   }
   var webPlaybackMonitor=desktop?0:setInterval(checkWebPlayback,2000);
-  function mediaUrl(media) {
-    var url = media.url || "";
-    if(media.offline)return Promise.resolve({url:url,hls:!!media.hls,partial:!!media.partial});
-    if (url.indexOf("//") === 0) url = "https:" + url;
+  function mergeMediaHeaders(media, extraReferer) {
     var c = media.credentials || {};
-    var referer = c.referer || media.referer || st.chapter.referer || "";
-    var headers = Object.assign({}, media.headers || {});
-    if (c.userAgent || media.userAgent) headers["User-Agent"] = c.userAgent || media.userAgent;
-    if (c.cookie || media.cookie) headers.Cookie = c.cookie || media.cookie;
-    if (c.origin) headers.Origin = c.origin;
+    var raw = Object.assign({}, media.headers || {});
+    var out = {};
+    function put(k, v) {
+      if (!k || v == null || v === "") return;
+      var lk = String(k).toLowerCase(), existing = null;
+      Object.keys(out).forEach(function (ok) { if (ok.toLowerCase() === lk) existing = ok; });
+      if (existing) delete out[existing];
+      out[k] = String(v);
+    }
+    Object.keys(raw).forEach(function (k) { put(k, raw[k]); });
+    if (c.userAgent || media.userAgent) put("User-Agent", c.userAgent || media.userAgent);
+    if (c.cookie || media.cookie) put("Cookie", c.cookie || media.cookie);
+    var ref = c.referer || media.referer || extraReferer || "";
+    if (ref) put("Referer", ref);
+    if (c.origin) put("Origin", c.origin);
+    return out;
+  }
+  function unwrapPluginProxyUrl(url) {
+    try {
+      if (!/^(https?:\/\/(127\.0\.0\.1|localhost):\d+)?\/proxy(\?|\/|$)/i.test(url)) return null;
+      var u = new URL(url, location.origin);
+      if (u.pathname.toLowerCase() !== "/proxy") return null;
+      var inner = u.searchParams.get("url") || "";
+      if (!inner) return null;
+      try { inner = decodeURIComponent(inner); } catch (_) {}
+      if (!/^https?:\/\//i.test(inner)) return null;
+      var h = new URL(inner).hostname.toLowerCase();
+      if (h === "127.0.0.1" || h === "localhost" || h === "0.0.0.0") return null;
+      return inner;
+    } catch (_) { return null; }
+  }
+  function restoreThunderUrl(url) {
+    if (!/^thunder:\/\//i.test(url)) return url;
+    try {
+      var raw = atob(url.slice(10)).replace(/^AA/i, "").replace(/(ZZ|ZB)$/i, "");
+      if (/^https?:\/\//i.test(raw)) return raw;
+    } catch (_) {}
+    return url;
+  }
+  function mediaUrl(media) {
+    var url = restoreThunderUrl(media.url || "");
+    if (App.proxyBase) url = url.replace(/^http:\/\/(127\.0\.0\.1|localhost):9978/i, App.proxyBase);
+    media.url = url;
+    if (media.offline) return Promise.resolve({ url: url, hls: !!media.hls, partial: !!media.partial });
+    if (url.indexOf("magnet:") === 0 || url.indexOf("ed2k:") === 0) return Promise.reject(new Error("磁力/电驴链接需下载后观看，已自动尝试切换其他线路"));
+    if (url.indexOf("//") === 0) url = "https:" + url;
+    var referer = (media.credentials && media.credentials.referer) || media.referer || st.chapter.referer || "";
+    var headers = mergeMediaHeaders(media, referer);
+    var c = media.credentials || {};
     if (c.expiresMs && Number(c.expiresMs) <= Date.now()) return Promise.reject(new Error("播放认证已过期，请重新解析"));
     if (media.cencKey || media.hlsKey) return Promise.reject(new Error("此线路需要当前内核尚未支持的专用媒体处理，请切换其他线路"));
-    return call("proxy.prepare", { url: url, referer: referer, headers: headers, playlist: media.playlist || "", hls: isHls(media),measure:true });
+    var isPluginProxy = !!(App.proxyBase && url.indexOf(App.proxyBase + "/proxy") === 0) || /^https?:\/\/(127\.0\.0\.1|localhost):\d+\/proxy[?\/]/i.test(url);
+    if (isPluginProxy) {
+      var innerUrl = unwrapPluginProxyUrl(url);
+      if (innerUrl) {
+        media._unwrappedFromProxy = url;
+        url = innerUrl;
+      } else {
+        return Promise.resolve({ url: url, hls: isHls(media), mime: media.mimeType || "video/mp4", meter: null, pluginProxy: true });
+      }
+    }
+    return call("proxy.prepare", { url: url, referer: referer, headers: headers, playlist: media.playlist || "", hls: isHls(media), measure: true });
+  }
+  function sniffStreamKind(playUrl) {
+    if (!playUrl || !/^https?:\/\//i.test(playUrl)) return Promise.resolve("");
+    if (/\.(mp4|m4v|webm)(\?|#|$)/i.test(playUrl) && playUrl.indexOf("/p") === -1) return Promise.resolve("");
+    return new Promise(function (resolve) {
+      var done = false, timer = null, ctrl = null;
+      function finish(v) { if (done) return; done = true; clearTimeout(timer); try { if (ctrl) ctrl.abort(); } catch (_) {} resolve(v || ""); }
+      try {
+        if (typeof AbortController !== "undefined") ctrl = new AbortController();
+        timer = setTimeout(function () { finish(""); }, 2200);
+        fetch(playUrl, { headers: { Range: "bytes=0-511" }, signal: ctrl ? ctrl.signal : undefined }).then(function (res) {
+          if (!res || !res.body || !res.body.getReader) { if (res) res.body && res.body.cancel && res.body.cancel(); finish(""); return; }
+          var reader = res.body.getReader();
+          return reader.read().then(function (r) {
+            try { reader.cancel(); } catch (_) {}
+            if (!r || !r.value || !r.value.length) { finish(""); return; }
+            var b = r.value;
+            var head = "";
+            for (var i = 0; i < Math.min(b.length, 256); i++) head += String.fromCharCode(b[i]);
+            var txt = head.replace(/^﻿/, "").replace(/^\s+/, "");
+            if (txt.indexOf("#EXTM3U") === 0) { finish("hls"); return; }
+            if (/^<(MPD|\?xml)/i.test(txt) && txt.indexOf("MPD") > -1) { finish("dash"); return; }
+            if (b[0] === 0x46 && b[1] === 0x4C && b[2] === 0x56) { finish("flv"); return; }
+            if (b[0] === 0x47 && b.length >= 189 && b[188] === 0x47) { finish("mpegts"); return; }
+            finish("");
+          }).catch(function () { finish(""); });
+        }).catch(function () { finish(""); });
+      } catch (_) { finish(""); }
+    });
   }
   function isHls(media) { return !!(media.playlist || media.hls === true || /hls|mpegurl/i.test(media.type || media.mimeType || "") || /\.(m3u8|hls)([?#]|$)/i.test(media.url || "")); }
   function variantsOf(media) {
@@ -965,21 +1096,31 @@ Player.mount = function (root, params) {
     closeExternal().then(function(){if(st.destroyed||attachId!==st.attachId)throw Error("播放请求已取消");return mediaUrl(media);}).then(async function (prepared) {
       var url = prepared.url;
       if (st.destroyed || attachId !== st.attachId) return;
+      var _mpegKind = /\.flv([?#]|$)/i.test(url) || /^(flv|x-flv)$/i.test(media.type || "") ? "flv" : "";
+      if (!prepared.hls && !isHls(media) && !dashMedia(media)) {
+        var _sk = await sniffStreamKind(url);
+        if (st.destroyed || attachId !== st.attachId) return;
+        if (_sk === "hls") { prepared.hls = true; media.hls = true; }
+        else if (_sk === "dash") { media.type = "dash"; media.mimeType = "application/dash+xml"; }
+        else if (_sk === "flv" || _sk === "mpegts") _mpegKind = _sk;
+      }
+      if(media.type==="hls"&&!dashMedia(media))prepared.hls=true;
       st.url = url;st.meter=prepared.meter||null;st.preparedHls=!!prepared.hls; st.transitioning=false;
+      var isDash=dashMedia(media);
       var engine=overrideEngine||preferredPlayerEngine();var local=!!(media.offline&&!media.watchRemote&&!prepared.partial);
       document.body.classList.toggle("android-web-video",!desktop&&engine==="web");
-      if(!desktop&&engine==="exo"){
+      if(!desktop&&(engine==="exo"||engine==="ijk")){
         native=true;nativeState={paused:false,rate:st.mediaKind==="live"?1:st.speed};nativeGeneration=Date.now()*1000+attachId;
         document.body.classList.add("native-video");document.documentElement.classList.add("native-video");resizeCanvases();
-        nativeCommand("open",Object.assign(nativeRect(),{url:url,hls:prepared.hls,decoder:preferredDecoderMode(),generation:nativeGeneration})).catch(function(e){if(!st.destroyed&&attachId===st.attachId){if(!restoreWebAfterFallback(e.message)){closeNative();failLine(e.message);}}});
+        nativeCommand("open",Object.assign(nativeRect(),{url:url,hls:prepared.hls,dash:isDash,decoder:preferredDecoderMode(),generation:nativeGeneration})).catch(function(e){if(!st.destroyed&&attachId===st.attachId){if(!restoreWebAfterFallback(e.message)){closeNative();failLine(e.message);}}});
         return;
       }
-      var selected=desktop&&overrideEngine!=="webDefault"?WindowsKernel.selection():"default", isDash=dashMedia(media), HlsCtor=WindowsKernel.builtin();
+      var _WK=window.WindowsKernel||{selection:function(){return "default";},builtin:function(){return window.Hls;},load:function(){return Promise.reject(new Error("内核不可用"));}};var selected=desktop&&overrideEngine!=="webDefault"?_WK.selection():"default", HlsCtor=window.Hls||_WK.builtin();
       function stillCurrent(){return !st.destroyed&&attachId===st.attachId;}
       function defaultFallback(message){if(!stillCurrent())return;if(selected!=="default"&&!isDash){toast("所选内核未能播放，已临时返回默认 WebView："+message);attach(media,true,"webDefault");}else failLine(message);}
       if((selected==="hls"&&prepared.hls)||(selected==="dash"&&isDash)||(selected==="shaka"&&(isDash||prepared.hls))){
         try{
-          var lib=await WindowsKernel.load(selected);if(!stillCurrent())return;
+          var lib=await _WK.load(selected);if(!stillCurrent())return;
           if(selected==="hls"){if(!lib.isSupported())throw Error("WebView 不支持此 HLS 内核");HlsCtor=lib;}
           else if(selected==="shaka"){
             lib.polyfill.installAll();if(!lib.Player.isBrowserSupported())throw Error("WebView 不支持 Shaka");
@@ -996,7 +1137,18 @@ Player.mount = function (root, params) {
           }
         }catch(e){if(stillCurrent())defaultFallback(e.message||"外部内核启动失败");return;}
       }
-      if(isDash){failLine("此线路为 MPEG-DASH，请在播放设置中启用 dash.js 或 Shaka-Player");return;}
+      if(isDash){
+        try{
+          var bDash=await loadBundledDash();if(!stillCurrent())return;
+          if(!bDash||!bDash.MediaPlayer)throw Error("DASH 内核未就绪");
+          var bPlayer=bDash.MediaPlayer().create();st.externalEngine={destroy:function(){bPlayer.reset();}};
+          if(typeof bPlayer.addRequestInterceptor==="function")bPlayer.addRequestInterceptor(function(r){r.url=proxyEngineUrl(r.url,media);return Promise.resolve(r);});
+          var bEv=bDash.MediaPlayer.events;
+          bPlayer.on(bEv.STREAM_INITIALIZED,function(){if(stillCurrent()){setMediaKind(bPlayer.isDynamic()?"live":"video");video.play().catch(function(){});}});
+          bPlayer.on(bEv.ERROR,function(e){if(stillCurrent()&&e.error)defaultFallback("DASH 播放失败");});
+          bPlayer.initialize(video,url,true);return;
+        }catch(be){if(stillCurrent())failLine("DASH 播放失败："+((be&&be.message)||be));return;}
+      }
       if (prepared.hls && HlsCtor && HlsCtor.isSupported()) {
         var hls = new HlsCtor({
           startLevel: -1,
@@ -1030,6 +1182,38 @@ Player.mount = function (root, params) {
         hls.on(HlsCtor.Events.MANIFEST_PARSED,function(){if(!stillCurrent())return;var play=video.play();if(play&&play.catch)play.catch(function(){});});
         hls.loadSource(url);
         hls.attachMedia(video);
+      } else if (_mpegKind && window.mpegts && mpegts.isSupported()) {
+        try {
+          var mp = window.mpegts.createPlayer({
+            type: _mpegKind === "flv" ? "flv" : "mpegts",
+            isLive: !!(media.live || media.isLive || st.mediaKind === "live"),
+            url: url
+          }, {
+            enableWorker: true,
+            lazyLoadMaxDuration: 30,
+            seekType: "range",
+            autoCleanupSourceBuffer: true,
+            fixAudioTimestampGap: true,
+            liveBufferLatencyChasing: true
+          });
+          st.mpegts = mp;
+          var mpRetry = 0;
+          mp.on(window.mpegts.Events.ERROR, function (et, ed, ei) {
+            if (!stillCurrent() || st.mpegts !== mp) return;
+            if (mpRetry++ < 2) {
+              setTimeout(function () { if (stillCurrent() && st.mpegts === mp) { try { mp.unload(); mp.load(); } catch (_) {} } }, 900 * mpRetry);
+            } else {
+              defaultFallback("FLV/TS 流播放失败：" + String((ei && (ei.msg || ei.message)) || ed || et));
+            }
+          });
+          mp.attachMediaElement(video);
+          mp.load();
+          if (!st._resume || !st._resume.position) { try { video.currentTime = 0; } catch (_) {} }
+          var mpPlay = video.play(); if (mpPlay && mpPlay.catch) mpPlay.catch(function () {});
+        } catch (mpe) {
+          failLine("流内核启动失败：" + (mpe && mpe.message || mpe));
+          return;
+        }
       } else {
         if (prepared.hls && !video.canPlayType("application/vnd.apple.mpegurl")) { failLine("当前系统不支持 HLS/MSE，请更新 WebView 运行时"); return; }
         video.src = url;
@@ -1045,12 +1229,13 @@ Player.mount = function (root, params) {
     var rid = st.requestId;
     setLoading(true);
     toast("正在解析该线路…", 1200);
-    call("source.resolve", { source: st.source, dramaId: st.drama.id, dramaTitle: st.drama.title || st.drama.name || "", index: st.index + 1, chapter: st.chapter, lineIndex: i, clientRequestId: rid, clientSessionId: st.sessionId })
+    call("source.resolve", { source: st.source, dramaId: st.drama.id, dramaTitle: st.drama.title || st.drama.name || "", index: st.index + 1, chapter: st.chapter, lineIndex: (v.srcLineIndex != null ? v.srcLineIndex : i), clientRequestId: rid, clientSessionId: st.sessionId })
       .then(function (r) {
         if (st.destroyed || rid !== st.requestId) return;
         var nv = (r && r.variant) || r;
         if (!nv || !nv.url) throw new Error("未解析到播放地址");
         nv.resolvePending = false;
+        if (nv.srcLineIndex == null) nv.srcLineIndex = (v.srcLineIndex != null ? v.srcLineIndex : i);
         st.variants[i] = nv;
         if (st.media && Array.isArray(st.media.variants)) st.media.variants[i] = nv;
         attach(nv, keepTime, overrideEngine);
@@ -1060,12 +1245,19 @@ Player.mount = function (root, params) {
       .catch(function (e) {
         if (st.destroyed || rid !== st.requestId) return;
         setLoading(false);
-        toast("该线路解析失败：" + (e && e.message ? e.message : "请切换其他线路"));
+        if (e && e.loginRequired) {
+          st.waitingLogin = true; st._lastResolvePanKey = e.panKey || ""; if (e.panKey) st.panLoginKey = e.panKey;
+          showError(e.message || "网盘未登录，请先扫码登录");
+        } else {
+          failLine("线路解析失败：" + (e && e.message ? e.message : "请切换其他线路"));
+        }
       });
   }
 
   function loadEpisode() {
+    st._lastResolvePanKey = "";
     var requestId = ++st.requestId;
+    st.waitingLogin = false;
     st.webFallback=false;st.fallbackNativeActive=false;st.webEffectsBypass=false;dropSample=null;dropStreak=0;
     clearTimeout(st.resolveTimeout);
     st.resolveTimeout=setTimeout(function(){if(!st.destroyed&&requestId===st.requestId){++st.requestId;showError("视频解析超时，请重试或切换剧集");}},60000);
@@ -1089,7 +1281,7 @@ Player.mount = function (root, params) {
     $("p-error").classList.remove("show");
     dm.setItems([]); st.hasDanmaku = false; updateDmBtn(); if(st.dmListRefresh)st.dmListRefresh();
     var progressPromise = call("progress.get", {key:progressKey()}).catch(function(){return null;});
-    var resolvePromise=params.liveMedia?Promise.resolve(Object.assign({},params.liveMedia,{live:true})):resolveEpisodeMedia(st.source,st.drama,st.chapter,st.index,requestId,st.sessionId,params.cached,params.watchMedia,function(){return !st.destroyed&&requestId===st.requestId;});
+    var resolvePromise=params.liveMedia?Promise.resolve(Object.assign({},params.liveMedia,{live:true})):resolveEpisodeMedia(st.source,st.drama,st.chapter,st.index,requestId,st.sessionId,params.cached,params.watchMedia,function(){return !st.destroyed&&requestId===st.requestId;},st.preferPan||"");
     resolvePromise.then(function (media) {
       if (st.destroyed || requestId !== st.requestId) return;
       clearTimeout(st.resolveTimeout);
@@ -1107,11 +1299,11 @@ Player.mount = function (root, params) {
         renderEpPanel($("ep-embed"));if(st.episodeSheetBody)renderEpPanel(st.episodeSheetBody);
       });
     }).catch(function (e) {
-      if (!st.destroyed && requestId === st.requestId) { clearTimeout(st.resolveTimeout);st.waitingLogin = !!e.loginRequired; showError(e.message); }
+      if (!st.destroyed && requestId === st.requestId) { clearTimeout(st.resolveTimeout);st.waitingLogin = !!e.loginRequired; if (e && e.panKey) st.panLoginKey = e.panKey; showError(e.message); }
     });
   }
 
-  st.retryAfterLogin = function () { if (st.waitingLogin && !st.destroyed) loadEpisode(); };
+  st.retryAfterLogin = function (panKey) { if (!st.destroyed) { if (panKey) { st.preferPan = panKey; st.panLoginKey = panKey; } st.waitingLogin = false; loadEpisode(); } };
   function logvarContext(){
     var d=st.drama||{},chapter=st.chapter||{},n=Number(chapter.currentEpisode);
     return {key:JSON.stringify([st.source||"",d.id||d.title||d.name||""]),title:d.title||d.name||"",episode:Number.isInteger(n)&&n>0?n:st.index+1,single:st.chapters.length===1,label:function(){return st.dmSource||"暂无弹幕";}};
@@ -1223,7 +1415,7 @@ Player.mount = function (root, params) {
     else updatePlayUI();
   });
   video.addEventListener("error", function () {
-    if (native || st.transitioning || st.hls || st.externalEngine || !video.getAttribute("src") || st.destroyed) return;
+    if (native || st.transitioning || st.hls || st.mpegts || st.externalEngine || !video.getAttribute("src") || st.destroyed) return;
     var msg = "播放失败";
     if (video.error) {
       msg = { 1: "加载被中止", 2: "网络错误", 3: "解码失败", 4: "地址无效或格式不支持" }[video.error.code] || msg;
@@ -1684,7 +1876,7 @@ function DanmakuEngine(canvas, video, isAdvancing) {
     stop:function(){running=false;++generation;clearTimeout(buildTimer);if(raf)cancelAnimationFrame(raf);raf=0;if(video.removeEventListener)Object.keys(clockEvents).forEach(function(k){video.removeEventListener(k,clockEvents[k]);});clearSprites();if(layer){layer.remove();layer=null;canvas.style.visibility="";}ctx.clearRect(0,0,W,H);hadPixels=false;layout=[];items=[];}
   };
 }
-Events.on("accountLoggedIn", function (d) { if (Player.active && Player.st && Player.st.source === d.source && Player.st.retryAfterLogin) Player.st.retryAfterLogin(); });
+Events.on("accountLoggedIn", function (d) { if (Player.active && Player.st && (d.pan || Player.st.source === d.source) && Player.st.retryAfterLogin) Player.st.retryAfterLogin(d && d.pan); });
 Events.on("appPaused", function () { if (Player.active && Player.st){if(Player.st.suspendBrightness)Player.st.suspendBrightness();if(Player.st.save)Player.st.save();} });
 Events.on("appResumed",function(){if(Player.active&&Player.st&&Player.st.resumeBrightness)Player.st.resumeBrightness();});
 document.addEventListener("visibilitychange", function () { if (document.hidden && Player.active && Player.st && Player.st.save) Player.st.save(); });

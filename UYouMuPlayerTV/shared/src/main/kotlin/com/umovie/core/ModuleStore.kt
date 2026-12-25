@@ -3,7 +3,6 @@ package com.umovie.core
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.util.Base64
 import java.util.zip.ZipInputStream
 
 class ModuleStore(private val store: Store,

@@ -28,9 +28,323 @@ import javax.swing.JLabel
 import javax.swing.JButton
 import javax.swing.SwingUtilities
 import javax.swing.Timer
+import javax.swing.JComponent
+import java.awt.Cursor
+import java.awt.Font
+import java.awt.Graphics2D
+import java.awt.GradientPaint
+import java.awt.RenderingHints
+import java.awt.BasicStroke
+import java.awt.geom.RoundRectangle2D
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.time.Duration
+import java.util.concurrent.TimeUnit
+
+
+/** Detects and installs Microsoft's official WebView2 Evergreen runtime on machines missing it. */
+private object WebView2Runtime {
+    private const val CLIENT_GUID = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+    private const val BOOTSTRAPPER_URL = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
+
+    private fun versionDirFromFs(): File? {
+        val roots = listOfNotNull(System.getenv("ProgramFiles(x86)"), System.getenv("ProgramFiles"), System.getenv("LOCALAPPDATA"))
+        for (r in roots) {
+            val rootDir = File(r, "Microsoft\\EdgeWebView\\Application")
+            val kids = rootDir.listFiles { f -> f.isDirectory && f.name.firstOrNull()?.isDigit() == true } ?: continue
+            val hit = kids.sortedByDescending { it.name }.firstOrNull { File(it, "msedgewebview2.exe").isFile }
+            if (hit != null) return hit
+        }
+        return null
+    }
+
+    private fun installedViaRegistry(): Boolean {
+        val keys = listOf(
+            "HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\${CLIENT_GUID}",
+            "HKLM\\SOFTWARE\\Microsoft\\EdgeUpdate\\Clients\\${CLIENT_GUID}",
+            "HKCU\\SOFTWARE\\Microsoft\\EdgeUpdate\\Clients\\${CLIENT_GUID}"
+        )
+        for (k in keys) {
+            try {
+                val p = ProcessBuilder("reg", "query", k, "/v", "pv").redirectErrorStream(true).start()
+                val out = p.inputStream.bufferedReader().readText()
+                val done = p.waitFor(4, TimeUnit.SECONDS)
+                if (!done) p.destroyForcibly()
+                if (done && p.exitValue() == 0 && out.contains("REG_SZ") && Regex("REG_SZ\\s+\\d+\\.").containsMatchIn(out)) return true
+            } catch (_: Throwable) { }
+        }
+        return false
+    }
+
+    fun isInstalled(): Boolean = versionDirFromFs() != null || installedViaRegistry()
+
+    private fun downloadBootstrapper(targetDir: File, progress: (String, Int) -> Unit): File {
+        val finalFile = File(targetDir, "webview2-bootstrapper.exe")
+        val partFile = File(targetDir, "webview2-bootstrapper.exe.part")
+        partFile.delete()
+        val req = HttpRequest.newBuilder(URI.create(BOOTSTRAPPER_URL)).timeout(Duration.ofSeconds(60)).GET().build()
+        val client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).connectTimeout(Duration.ofSeconds(20)).build()
+        val resp = client.send(req, HttpResponse.BodyHandlers.ofInputStream())
+        try {
+            if (resp.statusCode() !in 200..299) throw IllegalStateException("下载 WebView2 安装程序失败：HTTP ${resp.statusCode()}")
+            val len = resp.headers().firstValueAsLong("content-length").orElse(0L)
+            resp.body().use { input ->
+                java.io.FileOutputStream(partFile).use { out ->
+                    val buf = ByteArray(65536)
+                    var total = 0L
+                    var lastReport = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        total += n
+                        if (System.currentTimeMillis() - lastReport > 200) {
+                            lastReport = System.currentTimeMillis()
+                            val kb = total / 1024.0
+                            val text = if (kb >= 1024) "正在下载 WebView2 运行时安装包（%.2f MB）…".format(kb / 1024.0) else "正在下载 WebView2 运行时安装包（%.0f KB）…".format(kb)
+                            val pct = if (len > 0) ((total * 100L) / len).toInt().coerceIn(1, 99) else -1
+                            progress(text, pct)
+                        }
+                    }
+                    out.fd.sync()
+                    if (total < 100_000L) throw IllegalStateException("WebView2 安装包下载不完整（${total} 字节）")
+                }
+            }
+        } finally { runCatching { resp.body()?.close() } }
+        if (!partFile.renameTo(finalFile)) {
+            partFile.copyTo(finalFile, overwrite = true)
+            partFile.delete()
+        }
+        return finalFile
+    }
+
+    fun install(targetDir: File, logLine: (String) -> Unit, progress: (String, Int) -> Unit): Boolean {
+        targetDir.mkdirs()
+        val boot = downloadBootstrapper(targetDir, progress)
+        progress("正在静默安装 WebView2 运行时，通常需要 30–90 秒…", -1)
+        logLine("Running WebView2 bootstrapper: " + boot.absolutePath)
+        runCatching {
+            val proc = ProcessBuilder(boot.absolutePath, "/silent", "/install").redirectErrorStream(true).start()
+            kotlin.concurrent.thread(isDaemon = true) {
+                runCatching { proc.inputStream.bufferedReader().use { it.readText() } }
+            }
+            val finished = proc.waitFor(240, TimeUnit.SECONDS)
+            if (!finished) {
+                proc.destroy()
+                logLine("WebView2 bootstrapper timed out after 240s; continuing to poll runtime presence")
+            } else {
+                logLine("WebView2 bootstrapper exited with code ${proc.exitValue()}")
+            }
+        }.onFailure { logLine("WebView2 bootstrapper launch error: ${it.stackTraceToString()}") }
+
+        val deadline = System.currentTimeMillis() + 120_000L
+        var round = 0
+        while (System.currentTimeMillis() < deadline) {
+            round++
+            if (isInstalled()) {
+                progress("WebView2 运行时安装完成，正在加载优幕界面…", 100)
+                logLine("WebView2 runtime verified present after install (round ${round})")
+                return true
+            }
+            val dots = ".".repeat(round % 4)
+            progress("安装程序正在后台写入组件${dots}", (round % 8) * 12)
+            Thread.sleep(2500L)
+        }
+        return isInstalled()
+    }
+}
+
+/** Custom-drawn rounded pill button; zero native JButton look. */
+private class EdgePaintButton(textRaw: String, private val primary: Boolean = false) : JComponent() {
+    var text: String = textRaw
+        set(v) { field = v; repaint() }
+    var onAction: (() -> Unit)? = null
+    private var hover = false
+    private var pressed = false
+
+    init {
+        isOpaque = false
+        cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+        font = Font("Microsoft YaHei UI", Font.BOLD, 13)
+        addMouseListener(object : MouseAdapter() {
+            override fun mouseEntered(e: MouseEvent) { hover = true; repaint() }
+            override fun mouseExited(e: MouseEvent) { hover = false; pressed = false; repaint() }
+            override fun mousePressed(e: MouseEvent) { if (isEnabled && e.button == MouseEvent.BUTTON1) { pressed = true; repaint() } }
+            override fun mouseReleased(e: MouseEvent) {
+                val was = pressed; pressed = false; repaint()
+                if (was && isEnabled && contains(e.point) && e.button == MouseEvent.BUTTON1) onAction?.invoke()
+            }
+        })
+    }
+
+    override fun setEnabled(b: Boolean) { super.setEnabled(b); cursor = Cursor.getPredefinedCursor(if (b) Cursor.HAND_CURSOR else Cursor.DEFAULT_CURSOR); repaint() }
+
+    override fun paintComponent(g0: java.awt.Graphics) {
+        val g = g0.create() as Graphics2D
+        try {
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+            g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+            val w = width.toFloat(); val h = height.toFloat()
+            val rect = RoundRectangle2D.Float(0.5f, 0.5f, w - 1f, h - 1f, h, h)
+            val alphaFactor = if (!isEnabled) 0.42f else if (pressed) 0.82f else 1f
+            g.composite = java.awt.AlphaComposite.getInstance(java.awt.AlphaComposite.SRC_OVER, alphaFactor)
+            if (primary) {
+                val c1 = if (hover && isEnabled) Color(255, 128, 166) else Color(244, 98, 146)
+                val c2 = if (hover && isEnabled) Color(138, 102, 255) else Color(116, 86, 235)
+                g.paint = GradientPaint(0f, 0f, c1, w, h, c2)
+                g.fill(rect)
+            } else {
+                g.color = Color(if (hover && isEnabled) 58 else 44, if (hover && isEnabled) 63 else 48, if (hover && isEnabled) 90 else 72)
+                g.fill(rect)
+                g.stroke = BasicStroke(1f)
+                g.color = Color(92, 98, 135)
+                g.draw(rect)
+            }
+            g.color = Color(255, 255, 255)
+            val fm = g.fontMetrics
+            val tx = ((width - fm.stringWidth(text)) / 2f).coerceAtLeast(4f)
+            val ty = (height - fm.height) / 2f + fm.ascent
+            g.drawString(text, tx, ty)
+        } finally { g.dispose() }
+    }
+}
+
+/** Heavyweight Panel overlay so native WebView2 HWND can never punch through while it is visible. */
+private class EdgeStatusOverlay : java.awt.Panel() {
+    var textProvider: () -> String = { "" }
+    var titleText: String = "优幕 · 正在启动界面"
+    var progress: Int = -2
+    var busy: Boolean = false
+    var buttons: List<EdgePaintButton> = emptyList()
+    private val animTimer = Timer(50) { repaint() }.apply { isRepeats = true }
+
+    init {
+        background = Color(15, 17, 26)
+        layout = null
+    }
+
+    override fun setVisible(v: Boolean) {
+        super.setVisible(v)
+        if (v && busy) animTimer.start() else animTimer.stop()
+    }
+
+    override fun removeNotify() { animTimer.stop(); super.removeNotify() }
+
+    private fun cardRect(): FloatArray {
+        val cw = minOf(580f, (width - 32).coerceAtLeast(220).toFloat())
+        val ch = minOf(360f, (height - 20).coerceAtLeast(200).toFloat())
+        val cx = (width - cw) / 2f
+        val cy = (height - ch) / 2f
+        return floatArrayOf(cx, cy, cw, ch)
+    }
+
+    override fun doLayout() {
+        val (cx, cy, cw, ch) = cardRect()
+        val n = buttons.size
+        if (n > 0) {
+            val gap = 12f
+            val bw = ((cw - 56 - gap * (n - 1)) / n).coerceAtLeast(72f)
+            val bh = 40f
+            val totalW = bw * n + gap * (n - 1)
+            val sx = cx + (cw - totalW) / 2f
+            val by = cy + ch - bh - 24f
+            buttons.forEachIndexed { i, b -> b.setBounds((sx + i * (bw + gap)).toInt(), by.toInt(), bw.toInt(), bh.toInt()) }
+        }
+    }
+
+    override fun update(g: java.awt.Graphics) { paint(g) }
+
+    override fun paint(g0: java.awt.Graphics) {
+        val g = g0.create() as Graphics2D
+        try {
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+            g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+            g.paint = GradientPaint(0f, 0f, Color(15, 17, 26), 0f, height.toFloat(), Color(28, 21, 42))
+            g.fillRect(0, 0, width, height)
+
+            val (cx, cy, cw, ch) = cardRect()
+            val card = RoundRectangle2D.Float(cx, cy, cw, ch, 26f, 26f)
+            g.color = Color(28, 31, 46)
+            g.fill(card)
+            g.stroke = BasicStroke(1.2f)
+            g.color = Color(66, 64, 98)
+            g.draw(card)
+
+            val bx = cx + 28f; val by = cy + 28f
+            g.paint = GradientPaint(bx, by, Color(251, 114, 153), bx + 44, by + 44, Color(122, 90, 248))
+            g.fill(RoundRectangle2D.Float(bx, by, 44f, 44f, 14f, 14f))
+            g.color = Color.WHITE
+            g.font = Font("Microsoft YaHei UI", Font.BOLD, 24)
+            val fmB = g.fontMetrics
+            g.drawString("优", (bx + (44f - fmB.stringWidth("优")) / 2f), by + (44f + fmB.ascent - fmB.descent) / 2f - 1f)
+
+            g.font = Font("Microsoft YaHei UI", Font.BOLD, 17)
+            g.color = Color(242, 244, 252)
+            g.drawString(titleText.take(28), (bx + 58f).toInt(), (by + 29f).toInt())
+            g.font = Font("Microsoft YaHei UI", Font.PLAIN, 11)
+            g.color = Color(146, 152, 178)
+            g.drawString("优幕 UYouMuPlayer · WebView2 运行环境", (bx + 58f).toInt(), (by + 47f).toInt())
+
+            g.font = Font("Microsoft YaHei UI", Font.PLAIN, 13)
+            g.color = Color(196, 202, 222)
+            val text = textProvider().ifBlank { "正在初始化界面，请稍候…" }
+            val maxW = (cw - 56).toInt()
+            val lineH = 23
+            var startY = (by + 86f).toInt()
+            var line = StringBuilder()
+            var drawnLines = 0
+            val fm = g.fontMetrics
+            for (ch0 in text) {
+                if (ch0 == '\n' || (fm.stringWidth(line.toString() + ch0) > maxW && line.isNotEmpty())) {
+                    g.drawString(line.toString(), (cx + 28).toInt(), startY)
+                    startY += lineH
+                    drawnLines++
+                    line = StringBuilder()
+                    if (ch0 == '\n') continue
+                }
+                if (drawnLines >= 4) break
+                line.append(ch0)
+            }
+            if (drawnLines < 4 && line.isNotEmpty()) g.drawString(line.toString(), (cx + 28).toInt(), startY)
+
+            val barY = cy + ch - 104f
+            val barW = cw - 56f
+            if (progress != -2) {
+                g.color = Color(46, 50, 72)
+                g.fill(RoundRectangle2D.Float(cx + 28, barY, barW, 8f, 8f, 8f))
+                if (progress in 0..100) {
+                    val fw = (barW * (progress / 100.0)).toFloat().coerceAtLeast(if (progress > 0) 8f else 0f)
+                    if (fw > 0.5f) {
+                        g.paint = GradientPaint(cx + 28, barY, Color(251, 114, 153), cx + 28 + fw, barY, Color(122, 90, 248))
+                        g.fill(RoundRectangle2D.Float(cx + 28, barY, fw, 8f, 8f, 8f))
+                    }
+                    g.color = Color(160, 166, 194)
+                    g.font = Font("Microsoft YaHei UI", Font.PLAIN, 11)
+                    g.drawString("下载与安装进度 ${progress}%", (cx + 28).toInt(), (barY - 8).toInt())
+                } else {
+                    val phase = (System.currentTimeMillis() % 1400L) / 1400.0
+                    val sw = (barW * 0.38).toFloat()
+                    val sx = cx + 28 + ((barW - sw) * phase).toFloat()
+                    g.paint = GradientPaint(sx, barY, Color(122, 90, 248), sx + sw, barY, Color(251, 114, 153))
+                    g.fill(RoundRectangle2D.Float(sx, barY, sw, 8f, 8f, 8f))
+                }
+            }
+            for (b in buttons) {
+                if (!b.isVisible) continue
+                val cg = g.create(b.x, b.y, b.width, b.height)
+                try { b.paint(cg) } finally { cg.dispose() }
+            }
+        } finally { g.dispose() }
+    }
+}
 
 /** Start Edge only after the directly hosted AWT peer is visible. */
-private class EdgePanel(private val core: Core, private val bridge: DesktopBridge, private val dataDir: File, private val standaloneOnly: Boolean, private val lifecycle: DesktopLifecycle) : JPanel(BorderLayout()) {
+private class EdgePanel(private val core: Core, private val bridge: DesktopBridge, private val dataDir: File, private val standaloneOnly: Boolean, private val lifecycle: DesktopLifecycle) : JPanel(null as java.awt.LayoutManager?) {
+    @Volatile private var forceInstallRequested = false
     @Volatile private var display: Display? = null
     @Volatile private var closed = false
     @Volatile private var ready = false
@@ -53,11 +367,12 @@ private class EdgePanel(private val core: Core, private val bridge: DesktopBridg
         }
     }
     @Volatile private var standaloneMode = false
-    private val status = JPanel(BorderLayout()).apply { background = Color(22,25,31) }
-    private val message = JLabel("优幕 ${AppTransfer.VERSION} · 正在等待窗口显示…").apply { foreground = Color(232,234,237) }
+    private val status = EdgeStatusOverlay()
+    private val message = JLabel("优幕 ${AppTransfer.VERSION} · 正在准备界面…").apply { foreground = Color(232,234,237) }
     private val canvas = Canvas().apply { background = Color(14,16,19) }
-    private val retry = JButton("重试")
-    private val separate = JButton("独立 WebView2 窗口")
+    private val installRuntime = EdgePaintButton("安装运行时", primary = true)
+    private val retry = EdgePaintButton("重试", primary = true)
+    private val separate = EdgePaintButton("独立窗口")
     private val watchdog = Timer(18000) {
         if (!ready) updateStatus("界面加载超时。可重试或使用独立窗口；日志：startup.log")
     }.apply { isRepeats = false }
@@ -65,9 +380,14 @@ private class EdgePanel(private val core: Core, private val bridge: DesktopBridg
     init {
         background = Color(14,16,19)
         status.isVisible = false
-        val actions = JPanel().apply { add(retry); add(separate) }
-        status.add(message, BorderLayout.CENTER); status.add(actions, BorderLayout.EAST)
-        add(status, BorderLayout.NORTH); add(canvas, BorderLayout.CENTER)
+        status.textProvider = { message.text }
+        status.buttons = listOf(installRuntime, retry, separate)
+        status.add(installRuntime)
+        status.add(retry)
+        status.add(separate)
+        add(canvas)
+        add(status)
+        setComponentZOrder(status, 0)
         canvas.addHierarchyListener { event ->
             if ((event.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong()) != 0L) { startWhenVisible(); resizeEmbedded() }
         }
@@ -79,31 +399,28 @@ private class EdgePanel(private val core: Core, private val bridge: DesktopBridg
         canvas.addFocusListener(object : java.awt.event.FocusAdapter() {
             override fun focusGained(e: java.awt.event.FocusEvent) { refreshNativeFocus() }
         })
-        retry.addActionListener {
-            ready = false; updateStatus("正在重新加载…"); watchdog.restart()
-            val d = display
-            if (d != null && !d.isDisposed) onEdge(d, "manual reload") {
-                val b = browser
-                if (b != null && !b.isDisposed) {
-                    log("Manual WebView2 reload requested")
-                    b.setUrl(core.proxy.uiUrl)
-                } else {
-                    val shell = embedded
-                    if (shell != null && !shell.isDisposed) {
-                        standaloneMode = false
-                        installBrowser(d, shell)
-                        fitNativeParent(shell)
-                        navigate(shell)
-                    } else if (standaloneOnly) openStandalone(d)
-                    else updateStatus("原网页窗口已关闭，请使用独立 WebView2 窗口。")
-                }
-            }
-            else startWhenVisible(manual = true)
+        installRuntime.onAction = {
+            forceInstallRequested = true
+            ready = false; updateStatus("准备下载并安装微软官方 WebView2 运行时…", -1, "正在安装 WebView2 运行环境", true, true); watchdog.restart()
+            startWhenVisible(manual = true)
         }
-        separate.addActionListener {
+        retry.onAction = {
+            forceInstallRequested = false
+            val d = display
+            val b = browser
+            if (d != null && !d.isDisposed && b != null && !b.isDisposed) {
+                ready = false; updateStatus("正在重新加载界面…", -1, "正在重新连接界面", true, true); watchdog.restart()
+                onEdge(d, "manual reload") { b.setUrl(core.proxy.uiUrl) }
+            } else {
+                if (d != null && !d.isDisposed) runCatching { d.dispose() }
+                updateStatus("正在重新启动界面…", -1, "正在重新初始化 WebView2", true, true)
+                startWhenVisible(manual = true)
+            }
+        }
+        separate.onAction = {
             val d = display
             if (d != null && !d.isDisposed) onEdge(d, "open compatibility window") { openStandalone(d) }
-            else updateStatus("WebView2 未初始化。请确认 Runtime 已安装后重试。")
+            else updateStatus("WebView2 尚未初始化，可点击「安装运行时」自动安装，或点击「重试」。", -2, "WebView2 尚未就绪", false, true)
         }
         bridge.nativeOpen = { title, folders, multiple, accept, initial ->
             val d=display ?: error("文件选择器尚未就绪")
@@ -132,11 +449,17 @@ private class EdgePanel(private val core: Core, private val bridge: DesktopBridg
             if (!closed) {
                 val firstReady = !ready; ready = true; if(firstReady) log("UI ready: $json")
                 SwingUtilities.invokeLater {
-                    if (!closed && firstReady) { watchdog.stop(); status.isVisible = standaloneMode; if (standaloneMode) message.text = "独立窗口已就绪，请在独立窗口操作。"; revalidate(); repaint(); resizeEmbedded() }
+                    if (!closed && firstReady) { watchdog.stop(); status.isVisible = false; revalidate(); repaint(); resizeEmbedded() }
                 }
             }
         }
         SwingUtilities.invokeLater { if (!closed) { watchdog.start(); startWhenVisible() } }
+    }
+
+    override fun doLayout() {
+        canvas.setBounds(0, 0, width, height)
+        status.setBounds(0, 0, width, height)
+        if (status.isVisible) { status.doLayout(); status.repaint() }
     }
 
     private fun log(s: String) {
@@ -147,9 +470,18 @@ private class EdgePanel(private val core: Core, private val bridge: DesktopBridg
             f.appendText("${java.time.Instant.now()} pid=${ProcessHandle.current().pid()} ${s.take(16000)}\n")
         } }
     }
-    private fun updateStatus(s: String) {
+    private fun updateStatus(s: String) = updateStatus(s, -2, "优幕 · 需要处理", false, true)
+    private fun updateStatus(s: String, progress: Int, title: String = "优幕 · 正在启动界面", busy: Boolean = false, showPopup: Boolean = false) {
         log(s)
-        SwingUtilities.invokeLater { if (!closed) { status.isVisible = true; message.text = s; revalidate(); repaint() } }
+        SwingUtilities.invokeLater {
+            if (!closed) {
+                status.titleText = title; status.progress = progress; status.busy = busy
+                message.text = s
+                val targetVisible = showPopup && !ready
+                if (status.isVisible != targetVisible) status.isVisible = targetVisible
+                status.doLayout(); revalidate(); status.repaint(); repaint()
+            }
+        }
     }
     private fun onEdge(d: Display, label: String, action: () -> Unit) {
         if (closed || d.isDisposed) return
@@ -164,16 +496,39 @@ private class EdgePanel(private val core: Core, private val bridge: DesktopBridg
     }
     private fun startWhenVisible(manual: Boolean = false) {
         if (!SwingUtilities.isEventDispatchThread()) { SwingUtilities.invokeLater { startWhenVisible(manual) }; return }
-        if (closed || edgeThread?.isAlive == true || (attempted && !manual) || !canvas.isShowing || canvas.width < 2 || canvas.height < 2) return
+        if (closed || (attempted && !manual) || !canvas.isShowing || canvas.width < 2 || canvas.height < 2) return
+        if (edgeThread?.isAlive == true) {
+            if (manual) Timer(500) { startWhenVisible(manual = true) }.apply { isRepeats = false; start() }
+            return
+        }
         attempted = true
+        val forceInstall = forceInstallRequested
+        forceInstallRequested = false
         ready = false; watchdog.restart()
+        retry.isEnabled = false; separate.isEnabled = false; installRuntime.isEnabled = false
+        updateStatus("正在检测 WebView2 运行环境…", -1, "优幕 · 正在启动界面", true)
         val worker = Thread({
             try {
+                System.setProperty("org.eclipse.swt.internal.win32.Edge.userDataFolder", File(dataDir, "webview2-profile").apply { mkdirs() }.absolutePath)
+                if (!WebView2Runtime.isInstalled() || forceInstall) {
+                    log("WebView2 runtime auto-install trigger: force=${forceInstall}")
+                    val ok = runCatching {
+                        WebView2Runtime.install(dataDir, { line -> log(line) }, { msg, pct ->
+                            updateStatus(msg.take(110), pct, "正在配置 WebView2 运行时", pct != 100, true)
+                        })
+                    }.getOrElse { ex ->
+                        log("WebView2 runtime install threw: ${ex.stackTraceToString()}")
+                        false
+                    }
+                    if (!ok) throw IllegalStateException("未检测到 WebView2 运行时，自动安装未完成。请点击下方「安装运行时」重试（需联网），或从微软官网手动安装 WebView2 Runtime 后点击「重试」。")
+                    updateStatus("WebView2 运行时安装完成，正在启动界面…", 100, "WebView2 运行环境已就绪", true, true)
+                }
                 val d = Display(); display = d
                 try {
                     if (!closed) {
                         if (standaloneOnly) openStandalone(d) else {
                             val originalListeners = canvas.componentListeners.toSet()
+                            MpvBridge.viewportProvider = { canvas }
                             val shell = SWT_AWT.new_Shell(d, canvas)
                             // SWT 3.128 registers a synchronous ComponentListener that
                             // blocks the AWT EDT and rescales AWT coordinates again.
@@ -183,7 +538,23 @@ private class EdgePanel(private val core: Core, private val bridge: DesktopBridg
                             // No FillLayout here: one physical-pixel sizing path owns both
                             // embedded HWNDs. The standalone shell still uses FillLayout.
                             fitNativeParent(shell)
-                            installBrowser(d, shell)
+                            try { installBrowser(d, shell) } catch (be: Throwable) {
+                                val bmsg = be.message.orEmpty()
+                                if (bmsg.contains("runtime not found", true) || bmsg.contains("WebView2 runtime", true)) {
+                                    log("Browser creation reported missing WebView2 runtime; running one forced repair install")
+                                    runCatching { if (!shell.isDisposed) shell.dispose() }
+                                    val repaired = runCatching {
+                                        WebView2Runtime.install(dataDir, { line -> log(line) }, { m, p -> updateStatus(m.take(110), p, "正在修复 WebView2 运行时", p != 100, true) })
+                                    }.getOrDefault(false)
+                                    if (!repaired) throw be
+                                    val shell2 = SWT_AWT.new_Shell(d, canvas)
+                                    embedded = shell2
+                                    fitNativeParent(shell2)
+                                    installBrowser(d, shell2)
+                                    shell2.isVisible = true; fitNativeParent(shell2)
+                                    d.timerExec(200) { if (!closed && !shell2.isDisposed) { fitNativeParent(shell2); navigate(shell2) } }
+                                } else throw be
+                            }
                             shell.isVisible = true; fitNativeParent(shell)
                             d.timerExec(200) { if (!closed && !shell.isDisposed) { fitNativeParent(shell); navigate(shell); d.timerExec(16, resizeFollowUp) } }
                         }
@@ -210,13 +581,21 @@ private class EdgePanel(private val core: Core, private val bridge: DesktopBridg
             } catch (e: Throwable) {
                 lifecycle.log("WebView2 worker terminated: ${e.stackTraceToString()}")
                 log("WebView2 worker terminated: ${e.stackTraceToString()}")
-                if (!closed) updateStatus("WebView2 初始化或运行失败：${e.javaClass.simpleName}。可手动重试；日志：startup.log")
+                if (!closed) {
+                    SwingUtilities.invokeLater { retry.isEnabled = true; separate.isEnabled = true; installRuntime.isEnabled = true }
+                    val detail = e.message.orEmpty()
+                    val runtimeRelated = detail.contains("WebView2", true) || detail.contains("runtime", true) || e is org.eclipse.swt.SWTError
+                    val friendly = if (runtimeRelated) {
+                        "当前电脑可能未正确安装 WebView2 运行时（${detail.take(48)}）。可点击「安装运行时」由软件自动联网下载并静默安装（约 1–2 分钟），安装完成后会自动进入软件。"
+                    } else "界面加载遇到异常（${e.javaClass.simpleName}），请点击「重试」重新加载。"
+                    updateStatus(friendly, -2, if (runtimeRelated) "需要配置 WebView2 运行环境" else "界面初始化未完成", false, true)
+                }
             } finally {
                 ready = false
                 if (!closed) {
                     lifecycle.log("WebView2 worker stopped without application shutdown")
                     SwingUtilities.invokeLater {
-                        if (!closed) { watchdog.stop(); retry.isEnabled = true; separate.isEnabled = true; status.isVisible = true; revalidate(); repaint() }
+                        if (!closed) { watchdog.stop(); retry.isEnabled = true; separate.isEnabled = true; installRuntime.isEnabled = true; revalidate(); repaint() }
                     }
                 }
             }
@@ -321,7 +700,7 @@ private class EdgePanel(private val core: Core, private val bridge: DesktopBridg
                 if (!closed) {
                     lifecycle.log("Browser disposed without application shutdown")
                     updateStatus("网页窗口已关闭。可以手动重试，不会自动退出软件。")
-                    SwingUtilities.invokeLater { if (!closed) { retry.isEnabled = true; separate.isEnabled = true; watchdog.stop() } }
+                    SwingUtilities.invokeLater { if (!closed) { retry.isEnabled = true; separate.isEnabled = true; installRuntime.isEnabled = true; watchdog.stop() } }
                 }
             }
         }
@@ -374,7 +753,7 @@ private class EdgePanel(private val core: Core, private val bridge: DesktopBridg
             shell.open(); shell.layout(true,true)
             oldBrowser?.let { if (!it.isDisposed) it.dispose() }
             d.timerExec(200) { if (!closed) navigate(shell) }
-            updateStatus("已打开独立 WebView2 窗口；请在该窗口操作。")
+            updateStatus("已打开独立 WebView2 窗口；请在该窗口操作。", -1, "优幕 · 正在启动界面", false, false)
         } catch (e: Throwable) {
             log("Compatibility window creation: ${e.stackTraceToString()}")
             browser = oldBrowser?.takeUnless { it.isDisposed }; bridge.sendScript = if (browser != null) oldSend else null

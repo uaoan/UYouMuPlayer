@@ -14,6 +14,11 @@ fun main(args: Array<String>) {
     val wire = System.out
     System.setOut(PrintStream(System.err, true, "UTF-8"))
     val core = Core(File(args[0]), "macos")
+    runCatching {
+        core.tvboxEngine.context = android.app.Application()
+        core.tvboxEngine.jarClassLoader = { f -> com.umovie.desktop.TvboxJvmLoader.classLoader(f) }
+        com.umovie.core.SpiderEngineBridge.jarClassLoaderFactory = { f -> com.umovie.desktop.TvboxJvmLoader.classLoader(f) }
+    }
     val ui = File(args[1]).canonicalFile
     core.proxy.uiReader = { name -> File(ui,name).canonicalFile.takeIf { it.isFile && it.toPath().startsWith(ui.toPath()) }?.readBytes() }
     val workers = Executors.newFixedThreadPool(8)
@@ -43,6 +48,25 @@ fun main(args: Array<String>) {
                             zip.closeEntry()
                         }
                         JSONObject().put("name", "优幕-直播源.zip").put("base64", Base64.getEncoder().encodeToString(bytes.toByteArray()))
+                    }
+                    "device.exportThemeZip" -> {
+                        val bytes = Base64.getDecoder().decode(p.optString("base64"))
+                        val rawName = p.optString("name").ifBlank { "优幕-主题.zip" }.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                        val defName = if (rawName.endsWith(".zip", true)) rawName else "$rawName.zip"
+                        var dest: File? = null
+                        javax.swing.SwingUtilities.invokeAndWait {
+                            val fd = java.awt.FileDialog(null as java.awt.Frame?, "导出主题外观", java.awt.FileDialog.SAVE)
+                            fd.file = defName; fd.isVisible = true
+                            if (fd.directory != null && fd.file != null) {
+                                val nm = fd.file!!
+                                dest = File(fd.directory, if (nm.endsWith(".zip", true)) nm else "$nm.zip")
+                            }
+                            fd.dispose()
+                        }
+                        if (dest == null) JSONObject().put("cancelled", true) else {
+                            dest!!.writeBytes(bytes)
+                            JSONObject().put("ok", true).put("path", dest!!.absolutePath)
+                        }
                     }
                     "logs.posterDiagnostics" -> {
                         val dir = File(core.store.dir.absolutePath)

@@ -178,7 +178,7 @@ class NativePlayback(private val activity: Activity, private val frame: FrameLay
         }
     }
     private fun openExo(p: JSONObject) {
-        val mode = p.optString("decoder", "software")
+        val mode = p.optString("decoder", "auto")
         val selector = MediaCodecSelector { mime, secure, tunneling ->
             val all = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
             // Decoder preference applies to video only. AAC/Opus and other audio
@@ -225,6 +225,7 @@ class NativePlayback(private val activity: Activity, private val frame: FrameLay
         })
         val item = MediaItem.Builder().setUri(p.getString("url"))
         if (p.optBoolean("hls")) item.setMimeType(MimeTypes.APPLICATION_M3U8)
+        if (p.optBoolean("dash")) item.setMimeType(MimeTypes.APPLICATION_MPD)
         exo.setMediaItem(item.build()); exo.playWhenReady = true; exo.prepare()
     }
     private fun cacheKey(url: String): String {
@@ -254,7 +255,7 @@ class NativePlayback(private val activity: Activity, private val frame: FrameLay
         try {
             mp.setLogEnabled(false)
             mp.setAudioStreamType(AudioManager.STREAM_MUSIC)
-            val decoder = p.optString("decoder", "software")
+            val decoder = p.optString("decoder", "auto")
             val hardware = decoder != "software"
             mp.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec", if (hardware) 1L else 0L)
             if (hardware) {

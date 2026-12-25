@@ -13,7 +13,7 @@ final class JVMBackend: AppleBackend {
                 let root = Bundle.main.resourceURL!, backend = root.appendingPathComponent("BackendBundle"), runtime = backend.appendingPathComponent("runtime/bin/java"), ui = root.appendingPathComponent("WebUI")
                 guard FileManager.default.isExecutableFile(atPath: runtime.path) else { throw AppleError("macOS 后台未构建。请先运行 macOSApp/build-backend.sh，再构建 Xcode 工程。") }
                 let proc = Process(), stdin = Pipe(), stdout = Pipe()
-                proc.executableURL = runtime; proc.arguments = ["-cp", backend.appendingPathComponent("lib/*").path, "com.umovie.apple.MainKt", try appData().path, ui.path]
+                proc.executableURL = runtime; proc.arguments = ["-Xverify:none", "-Xms64m", "-Xmx1536m", "-cp", backend.appendingPathComponent("lib/*").path, "com.umovie.apple.MainKt", try appData().path, ui.path]
                 proc.standardInput = stdin; proc.standardOutput = stdout; proc.standardError = FileHandle.standardError
                 self.starting = completion; self.input = stdin.fileHandleForWriting; self.output = stdout.fileHandleForReading; self.process = proc
                 stdout.fileHandleForReading.readabilityHandler = { [weak self] handle in

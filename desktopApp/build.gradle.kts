@@ -26,6 +26,10 @@ sourceSets {
 
 dependencies {
     implementation(project(":shared"))
+    implementation(files("libs/jna-5.19.1.jar"))
+    implementation("wang.harlon.quickjs:wrapper-java:3.2.3")
+    implementation("org.nanohttpd:nanohttpd:2.3.1")
+    implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:4.12.0")
     implementation("io.github.dokar3:quickjs-kt-jvm:1.0.0-alpha13")
     implementation(compose.desktop.currentOs)
     implementation("org.json:json:20240303")
@@ -38,10 +42,11 @@ dependencies {
 compose.desktop {
     application {
         mainClass = "com.umovie.desktop.MainKt"
+        jvmArgs("-Xverify:none")
         nativeDistributions {
-            targetFormats(TargetFormat.Exe)
+            targetFormats(TargetFormat.Exe, TargetFormat.AppImage)
             packageName = "优幕"
-            packageVersion = "1.0.9"
+            packageVersion = "1.1.0"
             description = "优幕 - 影视播放器"
             vendor = "优幕"
             modules("java.datatransfer", "java.desktop", "java.instrument", "java.logging", "java.net.http", "java.prefs", "java.xml", "jdk.crypto.ec", "jdk.unsupported", "jdk.zipfs")
@@ -77,10 +82,20 @@ tasks.register<JavaExec>("sourceAudit") {
 tasks.register<JavaExec>("tvboxProbe") {
     classpath = sourceSets["main"].runtimeClasspath
     mainClass.set("com.umovie.desktop.TvboxProbeKt")
+    jvmArgs("-Xverify:none")
     args = (project.findProperty("probeArgs") as String? ?: "").split("\u001f").filter { it.isNotEmpty() }
+}
+
+tasks.register<JavaExec>("tvboxConfigProbe") {
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("com.umovie.desktop.TvboxConfigProbeKt")
+    jvmArgs("-Xverify:none")
+    args = (project.findProperty("probeCfgArgs") as String? ?: "").split("\u001f").filter { it.isNotEmpty() }
 }
 
 tasks.register<JavaExec>("sniffProbe") {
     classpath = sourceSets["main"].runtimeClasspath
     mainClass.set("com.umovie.desktop.SniffProbeKt")
 }
+
+// Windows playback kernels (libVLC / MPV / VLC) are downloaded on demand from remote JSON, not bundled.

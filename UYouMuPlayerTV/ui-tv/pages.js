@@ -517,6 +517,17 @@ function dramaCard(d, source) {
     '<small class="card-linear-meta">' + esc([d.remark, d.onlineDate ? String(d.onlineDate).slice(0,4) : "", d.subtitle || d.typeName || ""].filter(Boolean).join(" · ") || "查看影视详情") + "</small></div>");
   sourceCover(card.querySelector(".card-cover"),d,source);
   card.onclick = function () {
+    if (window.TvBox && typeof window.tbOpenCard === "function" && (TvBox.isTvBoxSource(source) || d.action || d.tag === "folder" || d.tag === "search" || /^msearch:/i.test(String(d.id || d.sourceId || "")))) {
+      var openIt = function () {
+        Promise.resolve(window.tbOpenCard(d, source)).then(function (handled) {
+          if (handled) return;
+          Router.push("detail", { source: source, sourceId: d.sourceId || String(d.id||"").replace(new RegExp("^"+source+":"),""), drama: d });
+        }).catch(function (e) { toast((e && e.message) || String(e)); });
+      };
+      if (d.action || d.tag === "folder") openIt();
+      else animateSharedCover(card.querySelector(".card-cover"), openIt);
+      return;
+    }
     animateSharedCover(card.querySelector(".card-cover"),function(){Router.push("detail", { source: source, sourceId: d.sourceId || String(d.id||"").replace(new RegExp("^"+source+":"),""), drama: d });});
   };
   return card;
@@ -1028,6 +1039,7 @@ Pages.detail = function (root, params) {
       var res = rs[0] || {};
       state.result = res;
       state.drama = res.drama || summary;
+      if (typeof root.__onDetailLoaded === "function") { try { if (root.__onDetailLoaded(res)) return; } catch (_) {} }
       state.chapters = res.chapters || [];
       state.fav = !!rs[1];
       state.progress = rs[2] || {};
@@ -1542,7 +1554,7 @@ Pages.about = function (root) {
   root.innerHTML = '<div class="topbar"><button class="icon-btn" id="back">' + icon("back") +
     '</button><span class="topbar-title">关于</span></div>' +
     '<div class="about-box"><div class="logo-big"><img src="youmu.svg" alt="优幕" width="64" height="64"><div>优幕</div></div>' +
-    "<div>版本 " + esc(App.info.version || "1.0.8") + " · " + (isDesktop() ? "Windows" : "Android") + "</div>" +
+    "<div>版本 " + esc(App.info.version || "1.1.0") + " · " + (isDesktop() ? "Windows" : "Android") + "</div>" +
     "<div>数据目录：" + esc(App.info.dataDir || "") + "</div>" +
     '<div style="margin-top:16px;text-align:left;line-height:1.9">' +
     "本应用为开源学习项目，不存储、不上传、不分发任何影视内容，所有内容均来自用户自行安装的第三方视频源模块。" +

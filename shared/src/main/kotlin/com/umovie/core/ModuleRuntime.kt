@@ -19,6 +19,9 @@ class ModuleRuntime(private val store: Store, private val modules: ModuleStore) 
         require(modules.isEnabled(moduleId)) { "模块未安装或已停用: $moduleId" }
         val files = modules.readModule(moduleId) ?: throw IllegalArgumentException("模块未安装或缺少规则: $moduleId")
         val manifest = files.manifest
+        if (moduleId == "hongguo" || manifest.optString("bridgeManaged") == "hongguo") {
+            HongguoBridgeManager.global?.bridgeForModuleCall()
+        }
         val raw = files.script
         val catalogKey = files.catalogKey
         val host = HostApi(moduleId, manifest, store, fn == "catalogPage" && args.optInt(0, 1) > 1, knownIds)

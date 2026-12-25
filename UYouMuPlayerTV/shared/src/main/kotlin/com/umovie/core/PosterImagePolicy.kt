@@ -41,16 +41,21 @@ internal object PosterImagePolicy {
         put("Accept", if(forceJpeg) "image/jpeg,image/png,image/gif,image/webp;q=0.8,*/*;q=0.1" else "image/jpeg,image/png,image/webp,image/gif,image/*;q=0.8,*/*;q=0.1")
         if (!referer.isNullOrBlank()) put("Referer", referer)
     }
-    fun fetch(url: String, referer: String?, forceJpeg: Boolean, transcode: ((ByteArray)->ByteArray?)?, windowsFirst: Boolean = false, decodeFirst: Boolean = false, trace: ((String) -> Unit)? = null): Pair<ByteArray,String>? {
-        val uri = runCatching { URI(url) }.getOrNull() ?: return null
-        if (uri.scheme !in listOf("http","https") || uri.host.isNullOrBlank() || uri.userInfo != null || uri.host in listOf("localhost","127.0.0.1","::1","[::1]")) return null
+    fun fetch(rawUrl: String, referer: String?, forceJpeg: Boolean, transcode: ((ByteArray)->ByteArray?)?, windowsFirst: Boolean = false, decodeFirst: Boolean = false, trace: ((String) -> Unit)? = null): Pair<ByteArray,String>? {
+        var cleanUrl = com.github.avbox.osc.util.ConfigDefaults.checkReplaceProxy(rawUrl.trim()) ?: rawUrl.trim()
+        val picHeaders = LinkedHashMap<String, String>()
+        com.github.avbox.osc.util.VodPicHeaders.parse(cleanUrl)?.let { pair -> cleanUrl = pair.first; picHeaders.putAll(pair.second) }
+        val uri = runCatching { URI(cleanUrl) }.getOrNull() ?: return null
+        val isLoopback = uri.host in listOf("localhost","127.0.0.1","::1","[::1]")
+        if (uri.scheme !in listOf("http","https") || uri.host.isNullOrBlank() || uri.userInfo != null) return null
+        if (isLoopback && !uri.path.orEmpty().startsWith("/proxy")) return null
         val ref = referer?.takeIf { runCatching { URI(it).scheme in listOf("http","https") }.getOrDefault(false) }
         // Try the declared referer first, then a CDN-origin referer and no referer on the alternate request.
         val cdn = "${uri.scheme}://${uri.rawAuthority}/"
         val refs = if(forceJpeg) listOf(ref ?: cdn, cdn, null).distinct() else listOf(ref ?: cdn).distinct()
         for (r in refs) {
-            val requestHeaders = if (windowsFirst) mapOf("User-Agent" to Http.DEFAULT_UA, "Accept" to "image/avif,image/webp,image/apng,image/*,*/*;q=0.8") + (r?.let { mapOf("Referer" to it) } ?: emptyMap()) else headers(r, forceJpeg)
-            val response = runCatching { Http.request("GET", url, requestHeaders, null, 10000, true, MAX_BYTES) }.getOrElse { e ->
+            val requestHeaders = (if (windowsFirst) mapOf("User-Agent" to Http.DEFAULT_UA, "Accept" to "image/avif,image/webp,image/apng,image/*,*/*;q=0.8") + (r?.let { mapOf("Referer" to it) } ?: emptyMap()) else headers(r, forceJpeg)) + picHeaders
+            val response = runCatching { Http.request("GET", cleanUrl, requestHeaders, null, 10000, true, MAX_BYTES) }.getOrElse { e ->
                 trace?.invoke("poster network failure: ${e.javaClass.simpleName}")
                 if (windowsFirst) java.util.logging.Logger.getLogger("UMoviePoster").info("poster network failure: ${e.javaClass.simpleName}")
                 null

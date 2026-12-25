@@ -78,7 +78,7 @@ var Settings = {
   }
 };
 function preferredPlayerEngine(){return isDesktop()?"web":Settings.get("playerEngine","exo");}
-function preferredDecoderMode(){return Settings.get("decoderMode","software");}
+function preferredDecoderMode(){return Settings.get("decoderMode","auto");}
 function softwareFrameRate(){var n=Number(Settings.get("softwareFrameRate",0));return [20,30,60,90,120,180,240].includes(n)?n:0;}
 var APPEARANCES=[
  {id:"studio",name:"映室 · Studio",desc:"暖色电影刊物 · 精致线性分区"},
@@ -344,8 +344,24 @@ function sheet(opts) {
   var body = box.querySelector(".sheet-body");
   if (typeof opts.body === "string") body.innerHTML = opts.body;
   else if (opts.body) body.appendChild(opts.body);
-  var overlayLevel=Array.from(root.querySelectorAll(".sheet,.sheet-mask")).reduce(function(level,node){return Math.max(level,(Number(node.style.zIndex)||200)+1);},opts.remote?10002:200);
-  mask.style.zIndex=overlayLevel;box.style.zIndex=overlayLevel+1;
+  var overlayLevel=(function(){
+    try {
+      if (!opts.remote && window.RemoteApp && RemoteApp.dialog && !RemoteApp.force) {
+        var rc = RemoteApp.dialog.querySelector(".remote-close:not([hidden])");
+        if (rc) rc.click();
+      }
+    } catch (_) {}
+    var base = opts.remote ? 20000 : 12000;
+    try {
+      document.querySelectorAll(".sheet,.sheet-mask,.remote-mask,.dialog-mask,.ymv3-mask,.pa2-mask").forEach(function(node){
+        var zi = Number(node.style.zIndex || 0);
+        try { var czi = parseInt(window.getComputedStyle(node).zIndex, 10); if (!isNaN(czi)) zi = Math.max(zi, czi); } catch (_2) {}
+        if (zi >= base) base = zi + 2;
+      });
+    } catch (_3) {}
+    return base;
+  })();
+  mask.style.setProperty("z-index", String(overlayLevel), "important"); box.style.setProperty("z-index", String(overlayLevel + 1), "important");
   root.appendChild(mask);
   root.appendChild(box);
   function placeAnchor(){
@@ -711,7 +727,7 @@ function topbarScrollWatch(pageEl) {
 /* ---------- boot / layout recovery ---------- */
 function showStartup(root, message, failed) {
   if(!failed){root.innerHTML="";if(window.renderHomeStartup)renderHomeStartup(root);return;}
-  root.innerHTML = '<div class="startup-status"><div class="startup-version">优幕 1.0.8</div><h2>本地页面初始化</h2><p></p></div>';
+  root.innerHTML = '<div class="startup-status"><div class="startup-version">优幕 1.1.0</div><h2>本地页面初始化</h2><p></p></div>';
   root.querySelector("p").textContent = message;
   if (failed) {
     var b = document.createElement("button"); b.className = "btn btn-primary"; b.textContent = "重新连接";
@@ -736,7 +752,7 @@ function reportLayout(root, pageName) {
       r = root.getBoundingClientRect();
     }
     if (r.width > 1 && r.height > 1 && root.firstChild && nativeBridge()) {
-      call("device.uiReady", {page:pageName, width:Math.round(r.width),height:Math.round(r.height),version:"1.0.8",ready:App.ready}).catch(function(){});
+      call("device.uiReady", {page:pageName, width:Math.round(r.width),height:Math.round(r.height),version:"1.1.0",ready:App.ready}).catch(function(){});
     }
   }); });
 }
@@ -773,7 +789,7 @@ function boot() {
       if(isDesktop())installWindowBar();
       return Promise.all([call("settings.all"),call("home.snapshot.get").catch(function(){return {}; })]);
     }).then(function (s) {
-      Settings.data = s[0] || {};if(window.restoreHomeSnapshot)restoreHomeSnapshot(s[1]); if(Settings.get("aspect","contain")==="safeFit")Settings.set("aspect","contain"); if(isDesktop()){
+      var _sdisk = s[0] || {}; Object.keys(Settings.data || {}).forEach(function(k){ if (_sdisk[k] === undefined) _sdisk[k] = Settings.data[k]; }); if (Settings.data && Settings.data.tvboxV1 && window.TvBoxStore && TvBoxStore.data && _sdisk.tvboxV1 && _sdisk.tvboxV1 !== TvBoxStore.data) { try { TvBoxStore.data = null; } catch(_) {} } Settings.data = _sdisk; if (window.TvBoxStore) TvBoxStore.load();if(window.restoreHomeSnapshot)restoreHomeSnapshot(s[1]); if(Settings.get("aspect","contain")==="safeFit")Settings.set("aspect","contain"); if(isDesktop()){
         if(Settings.get("playerEngine","web")!=="web")Settings.set("playerEngine","web");
         if(!Settings.get("shortcutV109",false)){var old={back:"Numpad4",forward:"Numpad6",volumeUp:"Numpad8",volumeDown:"Numpad2",boost:"Numpad6"};Object.keys(old).forEach(function(k){if(Settings.get("shortcut:"+k,old[k])===old[k])Settings.set("shortcut:"+k,Shortcut.defaults[k]);});Settings.set("shortcutV109",true);}
       } App.ready = true; boot.running = false; applyTheme(); applyLayoutWidth();

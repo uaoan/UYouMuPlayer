@@ -1,0 +1,28 @@
+{
+  "id": "hongguo",
+  "name": "红果短剧",
+  "version": "1.1.0",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "author": "红果短剧 × 优幕（专属定制）",
+  "homepage": "http://127.0.0.1/",
+  "baseUrl": "http://127.0.0.1/",
+  "hosts": [
+    "127.0.0.1",
+    "localhost"
+  ],
+  "capabilities": [
+    "search",
+    "cover",
+    "danmaku"
+  ],
+  "youmuExclusive": true,
+  "exclusiveCode": "UYouMu-YOU-MU-HG-V1",
+  "bridgeManaged": "hongguo",
+  "description": "红果短剧 · 优幕专属插件：接管优幕首页（首页/为你推荐/最近更新）、搜索、分类与榜单，自动启动本地 IP 端口桥接服务，提供真实取流与弹幕、HEIC 封面转码代理。仅限在优幕软件内运行。",
+  "pluginBridge": {
+    "kind": "hongguo-managed",
+    "autoStart": true
+  }
+}
